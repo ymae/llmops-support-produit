@@ -163,6 +163,10 @@ Une fois `make up` (ou `make all`) exécuté, les services suivants sont accessi
 | **Backend API (Swagger)** | Documentation interactive OpenAPI du microservice FastAPI | [http://localhost:8080/docs](http://localhost:8080/docs) | Header `Authorization: Bearer <JWT ou API_SECRET_TOKEN>` |
 | **LiteLLM Proxy** | Passerelle d'inférence LLM vers Groq | [http://localhost:4000](http://localhost:4000) | Clé : `sk-nexus-litellm-master-key-v1` |
 | **Langfuse Auto-Hébergé** | Interface web d'observabilité cognitive LLM | [http://localhost:3000](http://localhost:3000) | • Email : `admin@nexus-local.internal`<br/>• Mot de passe : `nexus-admin-local-pass` |
+| **Meilisearch** | Moteur de recherche de la documentation (RAG) | [http://localhost:7700](http://localhost:7700) | Clé : valeur de `MEILI_KEY` dans `.env` |
+| **Prometheus** | Collecte des métriques et évaluation des alertes | [http://localhost:9090](http://localhost:9090) | Aucun |
+| **Grafana** | Tableaux de bord de monitoring | [http://localhost:3001](http://localhost:3001) | `admin` / `admin` (à changer à la première connexion) |
+| **Node Exporter** | Métriques système (CPU, mémoire, disque) | [http://localhost:9100/metrics](http://localhost:9100/metrics) | Aucun |
 
 ### 4.2. Utiliser l'interface Opérateur Support (Streamlit)
 
@@ -217,8 +221,49 @@ curl -s -X POST http://localhost:8080/api/v1/chat \
 curl -s -X GET http://localhost:8080/api/v1/history/sess-demo-01 \
   -H "Authorization: Bearer $TOKEN" | python3 -m json.tool
 ```
+### 4.4. RAG
 
-### 4.4. Commandes du `Makefile`
+Le RAG (*Retrieval-Augmented Generation*) s'appuie sur la documentation produit pour répondre : les passages utiles sont recherchés dans un index, puis transmis au modèle avec la question.
+
+#### Meilisearch
+
+**Meilisearch** ([http://localhost:7700](http://localhost:7700)) est le moteur de recherche qui stocke la documentation. Il permet une recherche hybride, par mots-clés et par similarité de sens. 
+L'accès aux données nécessite la clé `MEILI_KEY` définie dans `.env`.
+
+| Index | Contenu |
+|---|---|
+| `documents` | Documents complets, pour la recherche textuelle par mots-clés|
+| `chunks` | Fragments découpés selon les titres Markdown, avec leur vecteur pour la recherche par similarité et par mot-clé|
+
+Les vecteurs ont EMBED_DIM=384 dimensions. Ils sont calculés par le modèle `intfloat/multilingual-e5-small` (pour qu'il comprenne le français), servi par le conteneur `tei-embeddings` et appelé via LiteLLM Proxy. 
+Au démarrage, le conteneur `meili-init` crée les index en executant `scripts/meili-init.sh`.
+
+#### Ingestion des documents
+
+L'ingestion lit les fichiers `.md` de `donnees/sources_documentaires/`, les découpe, calcule les vecteurs et envoie le tout à Meilisearch.
+
+Au premier lancement, construisez et démarrez les services :
+
+```bash
+docker compose up -d --build backend-api
+```
+
+Puis lancez l'ingestion depuis la racine du projet :
+
+```bash
+make ingest
+```
+
+La commande s'exécute sur votre machine avec `uv`, et non dans un conteneur. Elle équivaut à :
+
+```bash
+MEILI_URL=http://localhost:7700 LITELLM_PROXY_URL=http://localhost:4000/v1 \
+  uv run python -m src.backend.core.ingestion
+```
+
+Relancez-la après toute modification des documents. Les documents de même nom sont mis à jour, mais les fragments devenus inutiles (fichier supprimé ou raccourci) restent dans l'index.
+
+### 4.5. Commandes du `Makefile`
 
 | Commande | Description |
 |---|---|
@@ -233,6 +278,7 @@ curl -s -X GET http://localhost:8080/api/v1/history/sess-demo-01 \
 | `make ps` / `make status` | Affiche l'état des conteneurs et de leurs sondes de santé (`healthcheck`) |
 | `make logs` | Affiche les journaux Docker en temps réel de tous les services (`Ctrl+C` pour quitter) |
 | `make logs-json` | Affiche les traces techniques locales du Logger JSON structuré (`logs/app.jsonl`) |
+| `make ingest` | Indexe les documents de `donnees/sources_documentaires/` dans Meilisearch |
 | `make test` | Exécute la suite de tests unitaires et fonctionnels localement via `uv run pytest -v` |
 | `make tests` | Exécute les tests unitaires et d'intégration dans le conteneur dédié Docker (`tests`) |
 | `make clean` | Nettoie les caches Python/pytest (`.pytest_cache`, `__pycache__`) et les conteneurs orphelins |
@@ -293,7 +339,61 @@ Le conteneur `langfuse-server` (adossé à `langfuse-db` sous PostgreSQL 16) est
 
 ---
 
-## 7. Tests automatisés
+## 7. Monitoring
+
+En complément de l'observabilité (logs et traces), le monitoring suit dans le temps l'état de l'API et de la machine hôte avec **Prometheus** et **Grafana**. Ces services sont démarrés avec tous les autres services lors du `make up`.
+
+### Composants
+
+| Service | Rôle | URL locale |
+|---|---|---|
+| **Backend API** | Expose les métriques de l'application | [http://localhost:8080/metrics](http://localhost:8080/metrics) |
+| **Node Exporter** | Expose les métriques système (CPU, mémoire, disque) | [http://localhost:9100/metrics](http://localhost:9100/metrics) |
+| **Prometheus** | Collecte les métriques toutes les 15 s et évalue les alertes | [http://localhost:9090](http://localhost:9090) |
+| **Grafana** | Affiche les tableaux de bord | [http://localhost:3001](http://localhost:3001) |
+
+Au premier démarrage, Grafana utilise ses identifiants par défaut (`admin` / `admin`) et propose de changer le mot de passe.
+
+### Métriques de l'application
+
+| Métrique | Type | Contenu |
+|---|---|---|
+| `api_requests_total` | Compteur | Nombre de requêtes sur `/api/v1/chat` |
+| `api_request_duration_seconds` | Histogramme | Durée de traitement de ces requêtes |
+
+Les deux métriques portent les labels `endpoint`, `method` et `status_code`. 
+Elles couvrent les réponses réussies et les échecs de l'appel au LLM. 
+On ne compte pas les requêtes rejetées avant cet appel (pb d'authentification, de validation `422`).
+
+### Tableaux de bord Grafana
+
+La source de données Prometheus et les 2 tableaux de bord chargés au démarrage.
+
+| Tableau de bord | Indicateurs |
+|---|---|
+| **Nexus Support - Performance API** | Statut du backend, requêtes chat (total, débit, répartition par statut), latence P95, taux d'échec LLM |
+| **Nexus Support - Infrastructure** | Utilisation CPU, RAM et disque, nombre de CPU, RAM et disque totaux |
+
+### Alertes
+
+L'alerte `NexusApiDown` (sévérité `critical`) se déclenche quand Prometheus ne parvient plus à joindre le backend pendant plus d'une minute. Son état est visible sur [http://localhost:9090/alerts](http://localhost:9090/alerts). Aucun Alertmanager n'est configuré : aucune notification n'est envoyée.
+
+### Fichiers de configuration
+
+Les fichiers de configuration prometheus et grafana sont :
+```txt
+deployment/
+├── prometheus/
+│   ├── prometheus.yml          # Cibles collectées
+│   └── rules/alert_rules.yml   # Règles d'alerte
+└── grafana/
+    ├── provisioning/           # Source de données et chargement des tableaux de bord
+    └── dashboards/             # Tableaux de bord au format JSON
+```
+
+---
+
+## 8. Tests automatisés
 
 Le projet dispose d'une suite de tests couvrant la sécurité (JWT HS256, Bearer Token, hachage et comparaison en temps constant), le contrat Pydantic (rejet de `CLI-099`, champs vides), la mémoire de session, le flux nominal mocké de `/api/v1/chat`, l'interface Streamlit et l'intégration conteneurisée.
 

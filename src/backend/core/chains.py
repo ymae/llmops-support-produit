@@ -31,7 +31,8 @@ from src.backend.prompts.support_prompts import (
     convert_history_to_messages,
     support_chat_prompt,
 )
-
+from langchain_core.messages import SystemMessage
+from src.backend.core.search_service import search_chunks
 
 @lru_cache(maxsize=1)
 def get_support_chat_chain() -> Runnable:
@@ -135,6 +136,15 @@ async def generate_chat_response(request: ChatRequest) -> ChatResponse:
 
     # Assemblage des messages via le ChatPromptTemplate et création du handler Langfuse
     messages = build_langchain_messages(enriched_request)
+
+    # Recherche des extraits de documentation liés à la question
+    chunks = (await search_chunks(request.message, k=4))["hits"]
+
+    # Ajout des extraits à ce que reçoit le modèle
+    if chunks:
+        extraits = "\n\n".join(f"[{c['source']}]\n{c['content']}" for c in chunks)
+        messages.insert(1, SystemMessage(content=f"Appuie-toi sur ces extraits de la documentation :\n\n{extraits}"))
+
     langfuse_handler = create_langfuse_handler(enriched_request, trace_id, settings)
     callbacks = [langfuse_handler] if langfuse_handler is not None else []
 
@@ -168,7 +178,7 @@ async def generate_chat_response(request: ChatRequest) -> ChatResponse:
             client_id=request.client_id,
             severity=request.severity,
         ),
-        sources=[],
+        sources=list(dict.fromkeys(c["source"] for c in chunks)),
         requires_human_validation=True,
         escalation_required=escalation_needed,
         trace_id=trace_id,

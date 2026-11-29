@@ -12,9 +12,12 @@ dependencies = [
     "langchain-openai>=0.2.0,<1.0.0",
     "langfuse>=2.50.0,<3.0.0",
     "loguru>=0.7.2",
+    "meilisearch>=0.43.0",
+    "prometheus-client>=0.26.0",
     "pydantic>=2.9.0",
     "pydantic-settings>=2.5.0",
     "pyjwt>=2.9.0",
+    "redis>=8.2.0",
     "streamlit>=1.66.1",
     "uvicorn[standard]>=0.30.0",
 ]

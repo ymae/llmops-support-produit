@@ -2,12 +2,12 @@
 # Makefile - Support Produit Nexus Platform 
 # ============================================
 
-.PHONY: all help setup build start up stop down rebuild restart status ps logs logs-json test tests clean
+.PHONY: all help setup build start up stop down rebuild restart status ps logs logs-json test tests ingest clean
 
 .DEFAULT_GOAL := help
 
 DOCKER_COMPOSE := docker compose
-SERVICES := langfuse-db langfuse-server litellm-proxy backend-api frontend
+SERVICES := langfuse-db langfuse-server litellm-proxy backend-api frontend prometheus grafana node-exporter
 LOG_FILE := logs/app.jsonl
 
 all: build up ## Construit les images puis démarre l'ensemble des services
@@ -48,6 +48,10 @@ up: ## Démarre l'ensemble des conteneurs Docker en arrière-plan et affiche leu
 	@echo "  Backend API (Swagger) : http://localhost:8080/docs"
 	@echo "  LiteLLM Proxy         : http://localhost:4000"
 	@echo "  Langfuse Local        : http://localhost:3000"
+	@echo "  Meilisearch           : http://localhost:7700"
+	@echo "  Prometheus            : http://localhost:9090"
+	@echo "  Grafana               : http://localhost:3001"
+	@echo "  Node Exporter         : http://localhost:9100/metrics"
 	@echo "=============================================================================="
 
 stop: down ## Alias de 'make down' : arrête et supprime les conteneurs actifs
@@ -85,6 +89,10 @@ tests: ## Exécute les tests unitaires et d'intégration dans le conteneur dédi
 	$(DOCKER_COMPOSE) --profile test run --rm --build tests; status=$$?; \
 	$(DOCKER_COMPOSE) stop backend-api; \
 	exit $$status
+
+ingest: ## Indexe les documents de donnees/sources_documentaires dans Meilisearch (il faut que les services soient démarrés)
+	MEILI_URL=http://localhost:7700 LITELLM_PROXY_URL=http://localhost:4000/v1 \
+		uv run python -m src.backend.core.ingestion
 
 clean: ## Nettoie les caches Python/pytest et les conteneurs Docker orphelins
 	@echo "--> Nettoyage des caches Python et pytest..."

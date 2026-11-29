@@ -10,10 +10,10 @@ Ce module expose :
 - `GET /api/v1/history/{session_id}` : consultation de l'historique conversationnel d'une session.
 - `DELETE /api/v1/history/{session_id}` : réinitialisation de l'historique d'une session.
 """
-
+import time
 from typing import Any
 
-from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
@@ -34,6 +34,7 @@ from src.backend.core.security import (
 )
 from src.backend.memory import session_memory
 from src.backend.observability.logger import log_structured_event
+from prometheus_client import Counter, Histogram, generate_latest, CollectorRegistry, Gauge
 
 
 # Instanciation de l'application FastAPI
@@ -44,6 +45,26 @@ app = FastAPI(
         "destiné aux agents et responsables du support technique."
     ),
     version="1.0.0",
+)
+
+# --- Définition des metrics ---
+registry = CollectorRegistry()
+
+
+# Counter 'api_requests_total', label par endpoint, method, et status code
+api_requests_total = Counter(
+    'api_requests_total',
+    'Total number of API requests',
+    ['endpoint', 'method', 'status_code'],
+    registry=registry
+)
+
+# Histogram 'api_request_duration_seconds', label par endpoint, method, et status code
+api_request_duration_seconds = Histogram(
+    'api_request_duration_seconds',
+    'API request duration in seconds',
+    ['endpoint', 'method', 'status_code'],
+    registry=registry
 )
 
 
@@ -243,10 +264,24 @@ async def chat_endpoint(
     )
 
     # Orchestration LangChain, LiteLLM & Langfuse
-    response = await run_llm_safely(
-        action=lambda: generate_chat_response(payload),
-        payload=payload,
-    )
+    start = time.perf_counter()
+    try:
+        response = await run_llm_safely(
+            action=lambda: generate_chat_response(payload),
+            payload=payload,
+        )
+    except HTTPException as exc:
+        # Métrique Prometheus : comptage des requêtes chat quand plantage llm
+        api_requests_total.labels(
+            endpoint="/api/v1/chat",
+            method="POST",
+            status_code=str(exc.status_code),
+        ).inc()
+
+        api_request_duration_seconds.labels(
+            endpoint="/api/v1/chat", method="POST", status_code=str(exc.status_code)
+        ).observe(time.perf_counter() - start)
+        raise
 
     # Clôture de la trace système dans le Logger JSON
     log_structured_event(
@@ -266,6 +301,17 @@ async def chat_endpoint(
             "sources_count": len(response.sources),
         },
     )
+
+    # Métrique Prometheus : comptage des requêtes quand chat ok
+    api_requests_total.labels(
+        endpoint="/api/v1/chat",
+        method="POST",
+        status_code="200",
+    ).inc()
+
+    api_request_duration_seconds.labels(
+        endpoint="/api/v1/chat", method="POST", status_code="200"
+    ).observe(time.perf_counter() - start)
 
     return response
 
@@ -313,3 +359,11 @@ async def clear_session_history_endpoint(
     """
     session_memory.clear_history(session_id)
     return {"status": "cleared", "session_id": session_id}
+
+# monitoring Prometheus metrics
+@app.get("/metrics")
+async def metrics(request: Request):
+    """
+    Expose les metrics Prometheus 
+    """
+    return Response(content=generate_latest(registry), media_type="text/plain")

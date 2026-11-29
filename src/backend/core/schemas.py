@@ -11,7 +11,7 @@ Ce module utilise les bonnes pratiques :
 """
 
 from enum import Enum
-from typing import Annotated, Literal, Optional
+from typing import Annotated, Any, Literal, Optional
 
 from pydantic import BaseModel, Field, StringConstraints, field_validator
 
@@ -342,4 +342,36 @@ class HistoryResponse(BaseModel):
     history: list[HistoryEntry] = Field(
         default_factory=list,
         description="Entrées de l'historique, de la plus ancienne à la plus récente.",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Schémas de la chaîne RAG
+# ---------------------------------------------------------------------------
+
+
+class Document(BaseModel):
+    """Document source à ingérer dans la chaîne RAG.
+
+    Attributes:
+        id: Identifiant unique, limité aux caractères acceptés par Meilisearch
+            (lettres, chiffres, `-` et `_`).
+        text: Contenu textuel complet du document.
+        metadata: Métadonnées libres (`title`, `source`, `sha`, `lang`, `version`).
+    """
+
+    id: str = Field(
+        ...,
+        pattern=r"^[A-Za-z0-9_-]+$",
+        description="Identifiant unique du document.",
+        examples=["faq_erreurs_frequentes"],
+    )
+    text: str = Field(
+        ...,
+        min_length=1,
+        description="Contenu textuel complet du document.",
+    )
+    metadata: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Métadonnées du document.",
     )

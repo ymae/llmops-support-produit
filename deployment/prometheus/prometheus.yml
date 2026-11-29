@@ -1,0 +1,18 @@
+global:
+  scrape_interval: 15s # Fréquence à laquelle Prometheus va scraper les métriques
+  evaluation_interval: 15s # Fréquence à laquelle les règles d'alerte sont évaluées
+
+# Indique à Prometheus où trouver les fichiers de règles d'alerte
+rule_files:
+  - "rules/*.yml"
+
+scrape_configs:
+  - job_name: 'prometheus' # Nom du job pour Prometheus lui-même
+    static_configs:
+      - targets: ['localhost:9090'] # Prometheus se monitore lui-même
+  - job_name: 'nexus_backend_api'
+    static_configs:
+      - targets: ['backend-api:8080']
+  - job_name: 'node_exporter'
+    static_configs:
+      - targets: ['node-exporter:9100']

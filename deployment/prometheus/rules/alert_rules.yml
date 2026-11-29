@@ -1,0 +1,12 @@
+# deployment/prometheus/rules/alert_rules.yml
+groups:
+  - name: nexus-backend-alerts
+    rules:
+      - alert: NexusApiDown
+        expr: up{job="nexus_backend_api"} == 0 # La condition PromQL qui déclenche l'alerte
+        for: 1m # L'alerte se déclenche si la condition est vraie pendant 1 minute
+        labels:
+          severity: critical # Label pour la gravité de l'alerte (utile pour filtrer et prioriser)
+        annotations:
+          summary: "Le backend API est injoignable."
+          description: "Le job 'nexus_backend_api' est en statut DOWN (injoignable) depuis plus de 1 minute. Veuillez vérifier le conteneur `nexus-backend-api`."

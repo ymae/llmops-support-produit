@@ -1,6 +1,6 @@
 # ==============================================================================
 # Docker Compose - Support Produit Nexus Platform
-# Architecture 5 conteneurs 
+# Architecture 13 conteneurs 
 # ==============================================================================
 
 x-healthcheck: &healthcheck
@@ -10,6 +10,68 @@ x-healthcheck: &healthcheck
   start_period: 15s
 
 services:
+  meilisearch:
+    image: getmeili/meilisearch:v1.16
+    ports:
+      - "7700:7700"
+    environment:
+      - MEILI_MASTER_KEY=${MEILI_KEY}
+    volumes:
+      - meili_data:/meili_data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:7700/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - nexus-net
+
+  meili-init:
+    image: curlimages/curl:8.4.0
+    depends_on:
+      meilisearch:
+        condition: service_healthy
+    environment:
+      - MEILI_KEY=${MEILI_KEY}
+      - EMBED_DIM=${EMBED_DIM}
+    volumes:
+      - ./scripts/meili-init.sh:/meili-init.sh
+    command: ["/bin/sh", "/meili-init.sh"]
+    restart: "no"
+    networks:
+      - nexus-net
+
+  tei-embeddings:
+    image: ghcr.io/huggingface/text-embeddings-inference:cpu-latest
+    platform: linux/amd64
+    environment:
+      - HF_HUB_ENABLE_HF_TRANSFER=1
+      - HUGGINGFACE_HUB_CACHE=/data
+      - HF_HOME=/data
+    volumes:
+      - tei_model_cache:/data
+    command: ["--model-id", "intfloat/multilingual-e5-small", "--hostname", "0.0.0.0"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:80/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    networks:
+      - nexus-net
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "60", "1", "--loglevel", "warning"]
+    volumes:
+      - redis_data:/data
+    restart: unless-stopped
+    networks:
+      - nexus-net
+
+
   # --- 1. Base de données PostgreSQL dédiée à Langfuse Local ---
   langfuse-db:
     image: postgres:16-alpine
@@ -63,12 +125,18 @@ services:
     image: ghcr.io/berriai/litellm:main-latest
     container_name: nexus-litellm-proxy
     restart: unless-stopped
+    depends_on:
+      - redis
+      - tei-embeddings
     ports:
       - "4000:4000"
     environment:
       GROQ_API_KEY: ${GROQ_API_KEY}
       GROQ_MODEL_NAME: ${GROQ_MODEL_NAME:-groq/openai/gpt-oss-20b}
       LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:-sk-nexus-litellm-master-key-v1}
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-pk-lf-local-nexus}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-sk-lf-local-nexus}
+      LANGFUSE_HOST: http://langfuse-server:3000
     volumes:
       - ./litellm/config.yaml:/app/config.yaml:ro
     command: ["--config", "/app/config.yaml", "--port", "4000"]
@@ -83,8 +151,18 @@ services:
     container_name: nexus-backend-api
     restart: unless-stopped
     depends_on:
-      - litellm-proxy
-      - langfuse-server
+      meilisearch:
+        condition: service_healthy
+      meili-init:
+        condition: service_completed_successfully
+      tei-embeddings:
+        condition: service_started
+      redis:
+        condition: service_started
+      litellm-proxy:
+        condition: service_started
+      langfuse-server:
+        condition: service_started
     ports:
       - "8080:8080"
     env_file:
@@ -146,9 +224,71 @@ services:
     networks:
       - nexus-net
 
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./deployment/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
+      - ./deployment/prometheus/rules:/etc/prometheus/rules
+      - prometheus_data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.console.libraries=/usr/share/prometheus/console_libraries'
+      - '--web.console.templates=/usr/share/prometheus/consoles'
+    restart: always
+    networks:
+      - nexus-net
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    ports:
+      - "3001:3000"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./deployment/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deployment/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      - prometheus
+    restart: always
+    networks:
+      - nexus-net
+
+  node-exporter:
+    image: prom/node-exporter:latest
+    container_name: node-exporter
+    ports:
+      - "9100:9100"
+      # C'est sur ce port que Prometheus viendra "scraper" les métriques système.
+    volumes:
+      - /proc:/host/proc:ro
+      # Le répertoire '/proc' contient des informations vitales sur l'état du noyau Linux et des processus en cours (utilisation CPU par process, infos mémoire, etc.).
+      - /sys:/host/sys:ro
+      # Le répertoire '/sys' expose des informations sur les périphériques matériels et les configurations du noyau.
+      - /:/rootfs:ro
+      # C'est essentiel pour que Node Exporter puisse accéder aux informations sur l'utilisation de l'espace disque de l'hôte.
+    command:
+    # Ces commandes indiquent à Node Exporter où trouver les systèmes de fichiers de l'hôte qui ont été mont" via les volumes.
+      - '--path.procfs=/host/proc'
+      - '--path.sysfs=/host/sys'
+      - '--path.rootfs=/rootfs'
+      - '--collector.filesystem.mount-points-exclude=^/(dev|proc|sys|var/lib/docker/.+|var/run/docker/netns/.+)$'
+    restart: always
+    networks:
+      - nexus-net
+
+
 networks:
   nexus-net:
     driver: bridge
 
 volumes:
-  langfuse_postgres_data:
+  langfuse_postgres_data: {}
+  prometheus_data: {}
+  grafana_data: {}
+  meili_data: {}
+  tei_model_cache: {}
+  redis_data: {}
