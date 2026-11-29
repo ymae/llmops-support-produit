@@ -1,4 +1,5 @@
 import asyncio
+import csv
 import hashlib
 import re
 from pathlib import Path
@@ -14,7 +15,7 @@ from src.backend.observability.logger import log_structured_event
 
 
 async def ingest_documents(documents: List[Document]) -> Dict[str, Any]:
-    """Ingest documents into Meilisearch with chunking + embeddings."""
+    """Intège les documents dans Meilisearch avec chunking + embeddings."""
 
     doc_index = meili_client.get_index(settings.MEILI_INDEX)
     chunks_index = meili_client.get_index(settings.CHUNKS_INDEX)
@@ -91,12 +92,12 @@ async def ingest_documents(documents: List[Document]) -> Dict[str, Any]:
 
 
 ################################################
-### ingestion des documents sources et vérification des tâches Meilisearch
+### ingestion des documents *.md
 ################################################
 SOURCES_DIR = Path("donnees/sources_documentaires")
 
-def load_documents(folder: Path = SOURCES_DIR) -> List[Document]:
-    """Crée un `Document` par fichier Markdown du dossier."""
+def load_md_documents(folder: Path = SOURCES_DIR) -> List[Document]:
+    """Crée un Document par fichier Markdown du répertoire donnees/sources_documentaires."""
     documents = []
     for path in sorted(folder.glob("*.md")):
         text = path.read_text(encoding="utf-8")
@@ -117,17 +118,71 @@ def load_documents(folder: Path = SOURCES_DIR) -> List[Document]:
         )
     return documents
 
+################################################
+### ingestion des documents *.csv
+################################################
+TABLES_DIR = Path("donnees/donnees_tabulaire")
+# Fichiers à indexer -> colonne identifiant
+CSV_SOURCES = {"known_issues.csv": "issue_id", "tickets.csv": "ticket_id"}
+# La connaissance est indépendante du client : son identifiant n'est pas indexé
+EXCLUDED_COLUMNS = {"client_id"}
+
+
+def _read_csv(path: Path) -> List[Dict[str, str]]:
+    with path.open(encoding="utf-8", newline="") as f:
+        return list(csv.DictReader(f))
+
+
+def load_csv_documents(folder: Path = TABLES_DIR) -> List[Document]:
+    """Crée un Document par ligne des CSV du répertoire donnees/donnees_tabulaire."""
+    known_issues = {row["issue_id"]: row for row in _read_csv(folder / "known_issues.csv")}
+    documents = []
+    for filename, id_column in CSV_SOURCES.items():
+        for row in _read_csv(folder / filename):
+            row_id = row[id_column]
+            title = f"{row_id} - {row['title']}"
+            data = {k: v for k, v in row.items() if k not in EXCLUDED_COLUMNS}
+            # Dans le cadre d'un ticket (tickets.csv) qui ne contient pas la solution : on la récupère de known_issues de knwown_issues.csv
+            issue = known_issues.get(row.get("resolution_id", ""))
+
+            if issue:
+                data["workaround"] = issue["workaround"]
+                data["fixed_in_version"] = issue["fixed_in_version"]
+            
+            # transforme le dictionnaire en texte
+            fields = "\n".join(f"{key} : {value}" for key, value in data.items())
+            text = f"# {title}\n\n{fields}"
+
+            versions = row.get("affected_versions") or row.get("product_version", "")  # selon qu'on parse le fichier know_issues.csv ou tickets.csv
+           
+            # liste les versions : un filtre sur l'une d'elles retrouve le document
+            list_versions = [v for v in versions.split("|") if v]
+            documents.append(
+                Document(
+                    id=row_id,
+                    text=text,
+                    metadata={
+                        "source": filename,
+                        "title": title,
+                        "sha": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                        "lang": "fr",
+                        "version": list_versions or ["all"],
+                    },
+                )
+            )
+    return documents
+
 
 async def main() -> None:
-    """Ingère les documents sources et vérifie les tâches Meilisearch."""
-    documents = load_documents()
+    """Ingère les documents sources et indexe dans Meilisearch."""
+    documents = load_md_documents() + load_csv_documents()
     if not documents:
-        raise SystemExit(f"Aucun fichier .md dans {SOURCES_DIR}")
+        raise SystemExit("Aucun document à ingérer.")
 
     result = await ingest_documents(documents)
 
     for key in ("document_task", "chunk_task"):
-        task = meili_client.wait_for_task(result[key].task_uid, timeout_in_ms=60_000)
+        task = meili_client.wait_for_task(result[key].task_uid, timeout_in_ms=60000)
         if task.status != "succeeded":
             raise SystemExit(f"{key} : {task.status} - {task.error}")
 

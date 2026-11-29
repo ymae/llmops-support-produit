@@ -90,7 +90,7 @@ tests: ## Exécute les tests unitaires et d'intégration dans le conteneur dédi
 	$(DOCKER_COMPOSE) stop backend-api; \
 	exit $$status
 
-ingest: ## Indexe les documents de donnees/sources_documentaires dans Meilisearch (il faut que les services soient démarrés)
+ingest: ## Indexe les documents Markdown et les CSV (tickets, problèmes connus) dans Meilisearch (il faut que les services soient démarrés)
 	MEILI_URL=http://localhost:7700 LITELLM_PROXY_URL=http://localhost:4000/v1 \
 		uv run python -m src.backend.core.ingestion
 
