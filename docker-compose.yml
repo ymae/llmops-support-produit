@@ -1,6 +1,6 @@
 # ==============================================================================
 # Docker Compose - Support Produit Nexus Platform
-# Architecture 5 conteneurs 
+# Architecture 8 services applicatifs + 1 conteneur de tests (V2 RAGOps)
 # ==============================================================================
 
 x-healthcheck: &healthcheck
@@ -10,7 +10,72 @@ x-healthcheck: &healthcheck
   start_period: 15s
 
 services:
-  # --- 1. Base de données PostgreSQL dédiée à Langfuse Local ---
+  # --- 1. Base de données PostgreSQL + pgvector dédiée au RAGOps ---
+  nexus-rag-db:
+    image: pgvector/pgvector:pg16
+    container_name: nexus-rag-db
+    restart: unless-stopped
+    ports:
+      - "5433:5432"
+    environment:
+      POSTGRES_USER: ${RAG_POSTGRES_USER:-nexus_rag}
+      POSTGRES_PASSWORD: ${RAG_POSTGRES_PASSWORD:-nexus-rag-local-pass}
+      POSTGRES_DB: ${RAG_POSTGRES_DB:-nexus_rag}
+    volumes:
+      - nexus_rag_postgres_data:/var/lib/postgresql/data
+      - ./db/init.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+    networks:
+      - nexus-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${RAG_POSTGRES_USER:-nexus_rag} -d $${RAG_POSTGRES_DB:-nexus_rag}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # --- 2. Cache Redis (Embeddings, Recherche RAG et LiteLLM Proxy) ---
+  redis:
+    image: redis:7-alpine
+    container_name: nexus-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - nexus_redis_data:/data
+    networks:
+      - nexus-net
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # --- 3. Microservice Local d'Embeddings (FastEmbed 384 dimensions, ARM64/AMD64) ---
+  embeddings-service:
+    build:
+      context: .
+      dockerfile: src/embeddings/Dockerfile.embeddings
+    container_name: nexus-embeddings-service
+    restart: unless-stopped
+    ports:
+      - "8001:8001"
+    environment:
+      EMBEDDING_MODEL_NAME: ${EMBEDDING_MODEL_NAME:-sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2}
+      EMBEDDING_DIMENSION: ${EMBEDDING_DIMENSION:-384}
+      EMBEDDING_BATCH_SIZE: ${EMBEDDING_BATCH_SIZE:-32}
+      FASTEMBED_CACHE_PATH: /app/.cache
+    volumes:
+      - embeddings_model_cache:/app/.cache
+    networks:
+      - nexus-net
+    healthcheck:
+      test: ["CMD", "uv", "run", "--no-default-groups", "--group", "embeddings", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 90s
+
+  # --- 4. Base de données PostgreSQL dédiée à Langfuse Local ---
   langfuse-db:
     image: postgres:16-alpine
     container_name: nexus-langfuse-db
@@ -29,7 +94,7 @@ services:
       timeout: 5s
       retries: 10
 
-  # --- 2. Serveur d'Observabilité Cognitive Langfuse ---
+  # --- 5. Serveur d'Observabilité Cognitive Langfuse ---
   langfuse-server:
     image: langfuse/langfuse:2
     container_name: nexus-langfuse-server
@@ -58,24 +123,32 @@ services:
     networks:
       - nexus-net
 
-  # --- 3. Passerelle d'Inférence LLM (LiteLLM Proxy -> API Groq) ---
+  # --- 6. Passerelle d'Inférence LLM & Embeddings (LiteLLM Proxy -> Groq + Embeddings locaux) ---
   litellm-proxy:
     image: ghcr.io/berriai/litellm:main-latest
     container_name: nexus-litellm-proxy
     restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+      embeddings-service:
+        condition: service_healthy
     ports:
       - "4000:4000"
     environment:
       GROQ_API_KEY: ${GROQ_API_KEY}
       GROQ_MODEL_NAME: ${GROQ_MODEL_NAME:-groq/openai/gpt-oss-20b}
       LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:-sk-nexus-litellm-master-key-v1}
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      EMBEDDINGS_SERVICE_URL: http://embeddings-service:8001/v1
     volumes:
       - ./litellm/config.yaml:/app/config.yaml:ro
     command: ["--config", "/app/config.yaml", "--port", "4000"]
     networks:
       - nexus-net
 
-  # --- 4. Microservice Backend API (FastAPI + LangChain + Pydantic + JWT) ---
+  # --- 7. Microservice Backend API (FastAPI + LangChain + RAGOps + JWT) ---
   backend-api:
     build:
       context: .
@@ -83,8 +156,16 @@ services:
     container_name: nexus-backend-api
     restart: unless-stopped
     depends_on:
-      - litellm-proxy
-      - langfuse-server
+      nexus-rag-db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      embeddings-service:
+        condition: service_healthy
+      litellm-proxy:
+        condition: service_started
+      langfuse-server:
+        condition: service_started
     ports:
       - "8080:8080"
     env_file:
@@ -96,15 +177,22 @@ services:
       LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-pk-lf-local-nexus}
       LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-sk-lf-local-nexus}
       LOG_FILE_PATH: /app/logs/app.jsonl
+      RAG_ENABLED: ${RAG_ENABLED:-true}
+      RAG_DATABASE_URL: postgresql://${RAG_POSTGRES_USER:-nexus_rag}:${RAG_POSTGRES_PASSWORD:-nexus-rag-local-pass}@nexus-rag-db:5432/${RAG_POSTGRES_DB:-nexus_rag}
+      REDIS_URL: redis://redis:6379/0
+      EMBEDDINGS_SERVICE_URL: http://embeddings-service:8001/v1
+      LITELLM_EMBEDDING_MODEL_NAME: ${LITELLM_EMBEDDING_MODEL_NAME:-nexus-embeddings}
+      DATA_DIR: /app/donnees
     volumes:
       - ./logs:/app/logs
+      - ./donnees:/app/donnees:ro
     healthcheck:
       <<: *healthcheck
       test: ["CMD", "uv", "run", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health')"]
     networks:
       - nexus-net
 
-  # --- 5. Interface Opérateur Support (Streamlit) ---
+  # --- 8. Interface Opérateur Support (Streamlit) ---
   frontend:
     build:
       context: .
@@ -152,3 +240,6 @@ networks:
 
 volumes:
   langfuse_postgres_data:
+  nexus_rag_postgres_data:
+  nexus_redis_data:
+  embeddings_model_cache:

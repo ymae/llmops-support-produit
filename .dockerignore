@@ -19,5 +19,6 @@ logs/*.log
 exemple/
 donnees/
 
-# Spécifications documentation
+# Spécifications documentation et gouvernance
+AGENTS.md
 docs/

@@ -220,12 +220,36 @@ class ChatRequest(BaseModel):
         return normalized_id
 
 
+class KnownIssueSummary(BaseModel):
+    """Résumé structuré d'un incident connu identifié dans `known_issues`.
+
+    Attributes:
+        issue_id: Code unique de l'incident connu (ex: `KI-007`).
+        component: Composant logiciel impacté (ex: `core`, `backup`).
+        title: Titre synthétique de l'anomalie.
+        symptoms: Symptômes observés chez le client.
+        workaround: Solution de contournement validée pour la version concernée.
+        fixed_in_version: Version corrigée cible.
+        severity: Niveau de sévérité intrinsèque de l'incident connu.
+        match_score: Score combiné de pertinence calculé par le workflow V2.
+    """
+
+    issue_id: str = Field(..., description="Identifiant unique de l'incident connu (ex: KI-007).")
+    component: str = Field(..., description="Composant applicatif concerné.")
+    title: str = Field(..., description="Intitulé de l'incident connu.")
+    symptoms: str = Field(..., description="Symptômes documentés.")
+    workaround: str = Field(..., description="Solution de contournement recommandée.")
+    fixed_in_version: str = Field(..., description="Version intégrant le correctif définitif.")
+    severity: str = Field(..., description="Criticité répertoriée de l'incident.")
+    match_score: float = Field(default=0.0, description="Score hybride de détection.")
+
+
 class ClientContext(BaseModel):
     """Sous-schéma décrivant le contexte client restitué dans la réponse.
 
-    Ce schéma transporte le `client_id` et la sévérité sélectionnée, 
-    tout en réservant les champs `product_version` et `sla_level`
-    qui seront ajoutés en V2 avec le croisement CSV.
+    Préserve tous les champs V1 tout en transportant les métadonnées métier V2
+    issues de PostgreSQL (`clients`, `product_versions`, `sla_matrix`, `known_issues`)
+    et les motifs d'escalade calculés par le workflow déterministe.
     """
 
     client_id: str = Field(
@@ -247,6 +271,38 @@ class ClientContext(BaseModel):
     mode: str = Field(
         default="V1_BASELINE_PASSTHROUGH",
         description="Mode de fonctionnement du moteur d'enrichissement métier.",
+    )
+    company_name: Optional[str] = Field(
+        default=None,
+        description="Raison sociale du client issue de PostgreSQL (`clients`).",
+    )
+    contract_type: Optional[str] = Field(
+        default=None,
+        description="Gamme de contrat (`Enterprise`, `Business`, `Starter`).",
+    )
+    version_status: Optional[str] = Field(
+        default=None,
+        description="État du cycle de vie de la version (`current`, `supported`, `maintenance_only`, `end_of_life`).",
+    )
+    sla_first_response_hours: Optional[float] = Field(
+        default=None,
+        description="Délai contractuel de première réponse en heures.",
+    )
+    sla_resolution_target_hours: Optional[float] = Field(
+        default=None,
+        description="Délai cible contractuel de résolution en heures.",
+    )
+    sla_escalation_hours: Optional[float] = Field(
+        default=None,
+        description="Seuil horaire d'escalade contractuelle.",
+    )
+    known_issues: list[KnownIssueSummary] = Field(
+        default_factory=list,
+        description="Incidents connus `KI-xxx` détectés et filtrés sur la version du client.",
+    )
+    escalation_reasons: list[str] = Field(
+        default_factory=list,
+        description="Motifs déterministes ayant déclenché une escalade ou un refus.",
     )
 
 
@@ -342,4 +398,62 @@ class HistoryResponse(BaseModel):
     history: list[HistoryEntry] = Field(
         default_factory=list,
         description="Entrées de l'historique, de la plus ancienne à la plus récente.",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Schémas d'Ingestion RAGOps (/api/v1/ingest)
+# ---------------------------------------------------------------------------
+
+
+class IngestResponse(BaseModel):
+    """Réponse structurée retournée par le pipeline d'ingestion `POST /api/v1/ingest`.
+
+    Attributes:
+        status: Statut d'exécution du pipeline (`"ok"`).
+        csv_counts: Nombre de lignes insérées ou mises à jour par table CSV.
+        markdown_documents_count: Nombre de guides Markdown ingérés.
+        chunks_created: Nombre total de chunks documentaires enregistrés dans `document_chunks`.
+        embeddings_total: Nombre total de vecteurs traités (incidents connus + chunks).
+        embedding_cache_hits: Nombre de vecteurs servis depuis le cache Redis.
+        embedding_cache_misses: Nombre de vecteurs effectivement calculés hors cache.
+        corpus_version: Numéro de version incrémental du corpus stocké dans Redis.
+        duration_ms: Durée totale d'exécution de l'ingestion en millisecondes.
+    """
+
+    status: str = Field(
+        default="ok",
+        description="Statut global du pipeline d'ingestion.",
+    )
+    csv_counts: dict[str, int] = Field(
+        ...,
+        description="Nombre de lignes upsertées pour chaque table CSV.",
+    )
+    markdown_documents_count: int = Field(
+        ...,
+        description="Nombre de documents Markdown segmentés et indexés.",
+    )
+    chunks_created: int = Field(
+        ...,
+        description="Nombre total de chunks stockés dans `document_chunks`.",
+    )
+    embeddings_total: int = Field(
+        ...,
+        description="Nombre total de vecteurs traités durant l'ingestion.",
+    )
+    embedding_cache_hits: int = Field(
+        ...,
+        description="Nombre d'embeddings récupérés depuis le cache Redis.",
+    )
+    embedding_cache_misses: int = Field(
+        ...,
+        description="Nombre d'embeddings calculés via LiteLLM Proxy.",
+    )
+    corpus_version: int = Field(
+        ...,
+        description="Version courante du corpus RAG dans Redis après invalidation du cache de recherche.",
+    )
+    duration_ms: float = Field(
+        ...,
+        description="Temps total d'exécution en millisecondes.",
     )

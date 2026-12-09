@@ -93,6 +93,49 @@ def authenticate_operator(username: str, password: str) -> Optional[OperatorSess
     )
 
 
+def format_version_status_badge(version_status: Optional[str]) -> str:
+    """Retourne un badge lisible traduisant le statut du cycle de vie d'une version.
+
+    Args:
+        version_status: Statut issu de `product_versions` (`current`, `supported`,
+            `maintenance_only`, `end_of_life`, `beta`) ou `None`.
+
+    Returns:
+        Badge Markdown enrichi d'un indicateur visuel de support, ou `""` si absent.
+    """
+    if not version_status:
+        return ""
+
+    normalized = version_status.strip().lower()
+    badges = {
+        "current": "🟢 Current (Support actif)",
+        "supported": "🟢 Supported",
+        "maintenance_only": "🟠 Maintenance limitée (Fin de support 31/12/2024)",
+        "end_of_life": "🔴 End of Life (Obsolète — Migration requise)",
+        "beta": "🔵 Beta",
+    }
+    return badges.get(normalized, version_status)
+
+
+def format_sla_hours(hours: Optional[float]) -> str:
+    """Formate un délai SLA en heures vers un libellé concis pour l'opérateur.
+
+    Args:
+        hours: Durée en heures issue de `sla_matrix` (ex: `0.5`, `4.0`, `None`).
+
+    Returns:
+        Chaîne formatée (`30 min (0.5h)`, `4h`, ou `N/A` si absent).
+    """
+    if hours is None:
+        return "N/A"
+    if hours < 1.0:
+        minutes = int(round(hours * 60))
+        return f"{minutes} min ({hours:g}h)"
+    if float(hours).is_integer():
+        return f"{int(hours)}h"
+    return f"{hours:g}h"
+
+
 def build_sidebar_markdown(
     operator_id: str,
     operator_role: str,
@@ -102,9 +145,9 @@ def build_sidebar_markdown(
 ) -> str:
     """Génère le contenu Markdown affiché dans le panneau latéral.
 
-    Restitue l'état courant du ticket, le profil de l'opérateur connecté et,
-    lorsqu'une réponse LLM a été reçue, les indicateurs de gouvernance humaine
-    et l'identifiant de trace `trace_id`.
+    Restitue l'état courant du ticket, la fiche client V2 (entreprise, version et
+    badge de support/EOL, délais SLA, incidents connus `KI-xxx` détectés), les
+    sources documentaires citées, les motifs d'escalade et le `trace_id`.
 
     Args:
         operator_id: Identifiant de l'opérateur authentifié.
@@ -129,8 +172,8 @@ def build_sidebar_markdown(
     if response_data is None:
         lines.extend(
             [
-                "- **Version Produit :** *En attente de requête (Mode V1 Baseline)*",
-                "- **Contrat SLA :** *En attente de requête (Mode V1 Baseline)*",
+                "- **Version Produit :** *En attente de requête*",
+                "- **Contrat SLA :** *En attente de requête*",
                 "",
                 "---",
                 "### Gouvernance",
@@ -138,34 +181,105 @@ def build_sidebar_markdown(
                 "- **Statut :** En attente d'une question support.",
             ]
         )
-    else:
-        client_ctx = response_data.get("client_context", {})
-        product_version = client_ctx.get("product_version", "Non résolue (V1)")
-        sla_level = client_ctx.get("sla_level", "Non résolu (V1)")
-        requires_validation = response_data.get("requires_human_validation", True)
-        escalation_required = response_data.get("escalation_required", False)
-        trace_id = response_data.get("trace_id", "N/A")
-        sources = response_data.get("sources", [])
+        return "\n".join(lines)
 
+    client_ctx: dict[str, Any] = response_data.get("client_context") or {}
+    mode = str(client_ctx.get("mode", "V1_BASELINE_PASSTHROUGH"))
+    company_name = client_ctx.get("company_name")
+    contract_type = client_ctx.get("contract_type")
+    product_version = client_ctx.get("product_version", "Non résolue")
+    version_status = client_ctx.get("version_status")
+    sla_level = client_ctx.get("sla_level", "Non résolu")
+    sla_first = client_ctx.get("sla_first_response_hours")
+    sla_resolution = client_ctx.get("sla_resolution_target_hours")
+    sla_escalation = client_ctx.get("sla_escalation_hours")
+    known_issues: list[dict[str, Any]] = client_ctx.get("known_issues") or []
+    escalation_reasons: list[str] = client_ctx.get("escalation_reasons") or []
+
+    requires_validation = response_data.get("requires_human_validation", True)
+    escalation_required = response_data.get("escalation_required", False)
+    trace_id = response_data.get("trace_id", "N/A")
+    sources: list[str] = response_data.get("sources") or []
+
+    # Fiche client et statut cycle de vie
+    if company_name:
+        company_label = (
+            f"{company_name} ({contract_type})" if contract_type else str(company_name)
+        )
+        lines.append(f"- **Entreprise :** {company_label}")
+
+    status_badge = format_version_status_badge(version_status)
+    version_display = (
+        f"`{product_version}` — {status_badge}"
+        if status_badge
+        else f"`{product_version}`"
+    )
+    lines.append(f"- **Version Produit :** {version_display}")
+    lines.append(f"- **Contrat SLA :** `{sla_level}`")
+
+    # Délais SLA cibles (avec gestion explicite des combinaisons absentes comme BRONZE/CRITICAL)
+    if any(val is not None for val in (sla_first, sla_resolution, sla_escalation)):
+        lines.append(
+            f"- **Délais SLA cibles :** 1re réponse `{format_sla_hours(sla_first)}` "
+            f"| Résolution `{format_sla_hours(sla_resolution)}` "
+            f"| Escalade `{format_sla_hours(sla_escalation)}`"
+        )
+    elif mode == "V2_RAG_WORKFLOW":
+        lines.append(
+            "- **Délais SLA cibles :** *Non couvert contractuellement pour cette sévérité (escalade requise)*"
+        )
+
+    # Incidents connus détectés pour la version exacte du client
+    if known_issues:
+        lines.extend(["", "---", "### Incidents Connus Détectés"])
+        for ki in known_issues:
+            ki_id = ki.get("issue_id", "KI-?")
+            ki_severity = ki.get("severity", "N/A")
+            ki_title = ki.get("title", "")
+            ki_workaround = ki.get("workaround", "")
+            ki_fixed = ki.get("fixed_in_version", "N/A")
+            lines.append(f"- **`{ki_id}`** (`{ki_severity}`) — {ki_title}")
+            if ki_workaround:
+                lines.append(f"  - *Workaround :* {ki_workaround}")
+            lines.append(f"  - *Corrigé en :* `{ki_fixed}`")
+    elif mode == "V2_RAG_WORKFLOW":
         lines.extend(
             [
-                f"- **Version Produit :** `{product_version}`",
-                f"- **Contrat SLA :** `{sla_level}`",
                 "",
                 "---",
-                "### Gouvernance & Traçabilité",
-                f"- **Validation humaine requise :** `{'OUI' if requires_validation else 'NON'}`",
-                (
-                    f"- **Escalade Manager requise :** "
-                    f"`{'OUI (CRITIQUE / SENSIBLE)' if escalation_required else 'NON'}`"
-                ),
-                f"- **Trace ID :** `{trace_id}`",
-                (
-                    f"- **Sources mobilisées :** "
-                    f"{', '.join(sources) if sources else '*Aucune (Mode Baseline V1 sans RAG)*'}"
-                ),
+                "### Incidents Connus Détectés",
+                "- *Aucun incident connu répertorié détecté.*",
             ]
         )
+
+    # Gouvernance, motifs d'escalade et trace
+    lines.extend(
+        [
+            "",
+            "---",
+            "### Gouvernance & Traçabilité",
+            f"- **Validation humaine requise :** `{'OUI' if requires_validation else 'NON'}`",
+            (
+                f"- **Escalade Manager requise :** "
+                f"`{'OUI (CRITIQUE / SENSIBLE)' if escalation_required else 'NON'}`"
+            ),
+        ]
+    )
+    if escalation_reasons:
+        lines.append("- **Motifs d'escalade :**")
+        for reason in escalation_reasons:
+            lines.append(f"  - {reason}")
+    lines.append(f"- **Trace ID :** `{trace_id}`")
+
+    # Sources documentaires citées
+    lines.extend(["", "---", "### Sources Documentaires Citées"])
+    if sources:
+        for source in sources:
+            lines.append(f"- `{source}`")
+    elif mode == "V2_RAG_WORKFLOW" and escalation_required:
+        lines.append("- *Aucune source documentaire fiable (refus / escalade)*")
+    else:
+        lines.append("- *Aucune source documentaire mobilisée*")
 
     return "\n".join(lines)
 
@@ -302,6 +416,7 @@ def build_governance_banner(
     escalation_required: bool,
     client_id: str,
     trace_id: str,
+    escalation_reasons: Optional[list[str]] = None,
 ) -> str:
     """Construit le bandeau de gouvernance ajouté à chaque réponse de l'assistant.
 
@@ -309,16 +424,21 @@ def build_governance_banner(
         escalation_required: Indique si une escalade Manager est requise.
         client_id: Identifiant du client concerné.
         trace_id: Identifiant de la trace d'inférence.
+        escalation_reasons: Motifs métier optionnels expliquant l'escalade.
 
     Returns:
         Le bandeau Markdown (alerte d'escalade ou rappel de validation humaine).
     """
     if escalation_required:
-        return (
+        banner = (
             "\n\n---\n🚨 **ALERTE GOUVERNANCE :** Ce ticket présente un caractère critique "
             "ou sensible (`escalation_required = True`). **L'envoi direct est déconseillé : "
             "veuillez escalader au Responsable Support (`MANAGER`).**"
         )
+        if escalation_reasons:
+            reasons_lines = "\n".join(f"- {reason}" for reason in escalation_reasons)
+            banner += f"\n\n**Motifs détectés :**\n{reasons_lines}"
+        return banner
     return (
         "\n\n---\n🛡️ *Validation humaine requise avant toute communication "
         f"externe au client `{client_id}` (Trace : `{trace_id}`).* "
@@ -470,15 +590,23 @@ def handle_user_message(prompt: str, operator: OperatorSession) -> None:
     answer_text = str(response_data.get("answer", ""))
     trace_id = str(response_data.get("trace_id", "N/A"))
     escalation_required = bool(response_data.get("escalation_required", False))
+    escalation_reasons = (
+        (response_data.get("client_context") or {}).get("escalation_reasons") or []
+    )
 
     st.session_state.last_response = response_data
     # La réponse brute est conservée dans l'historique envoyé au backend ;
-    # le bandeau de gouvernance n'est ajouté qu'à l'affichage.
+    # le bandeau de gouvernance et ses motifs ne sont ajoutés qu'à l'affichage.
     st.session_state.messages.append(
         {
             "role": "assistant",
             "content": answer_text
-            + build_governance_banner(escalation_required, client_id, trace_id),
+            + build_governance_banner(
+                escalation_required=escalation_required,
+                client_id=client_id,
+                trace_id=trace_id,
+                escalation_reasons=escalation_reasons,
+            ),
             "history_content": answer_text,
             "in_history": True,
             "actions": build_human_validation_actions(
@@ -557,8 +685,12 @@ __all__ = [
     "CLIENT_ID_OPTIONS",
     "SEVERITY_OPTIONS",
     "authenticate_operator",
+    "build_action_feedback",
+    "build_governance_banner",
     "build_human_validation_actions",
     "build_sidebar_markdown",
     "call_backend_chat_api",
+    "format_sla_hours",
+    "format_version_status_badge",
     "verify_credentials_constant_time",
 ]

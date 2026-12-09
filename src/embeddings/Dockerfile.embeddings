@@ -1,0 +1,36 @@
+# ==============================================================================
+# Dockerfile.embeddings - Service local d'embeddings vectoriels (FastEmbed 384d)
+# ==============================================================================
+
+FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+
+# Définition du répertoire de travail applicatif
+WORKDIR /app
+
+# Optimisation uv et configuration du répertoire de cache ONNX persistant
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/app \
+    FASTEMBED_CACHE_PATH=/app/.cache
+
+# Copie minimale des fichiers de verrouillage pour installer uniquement le groupe embeddings
+COPY pyproject.toml uv.lock ./
+
+# Installation déterministe du groupe embeddings via uv
+RUN uv sync --frozen --no-default-groups --group embeddings --no-install-project
+
+# Copie du code source du microservice d'embeddings uniquement
+COPY src/__init__.py ./src/__init__.py
+COPY src/embeddings/ ./src/embeddings/
+
+# Préparation du cache modèle et exécution sous un utilisateur non-privilégié
+RUN mkdir -p /app/.cache && useradd --create-home appuser && chown -R appuser:appuser /app
+USER appuser
+
+# Exposition du port interne du microservice d'embeddings
+EXPOSE 8001
+
+# Démarrage du serveur ASGI Uvicorn via uv run
+CMD ["uv", "run", "--no-default-groups", "--group", "embeddings", "uvicorn", "src.embeddings.app:app", "--host", "0.0.0.0", "--port", "8001"]

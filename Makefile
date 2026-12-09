@@ -2,12 +2,12 @@
 # Makefile - Support Produit Nexus Platform 
 # ============================================
 
-.PHONY: all help setup build start up stop down rebuild restart status ps logs logs-json test tests clean
+.PHONY: all help setup build start up stop down rebuild restart status ps logs logs-json flush-cache ingest test tests clean
 
 .DEFAULT_GOAL := help
 
 DOCKER_COMPOSE := docker compose
-SERVICES := langfuse-db langfuse-server litellm-proxy backend-api frontend
+SERVICES := nexus-rag-db redis embeddings-service langfuse-db langfuse-server litellm-proxy backend-api frontend
 LOG_FILE := logs/app.jsonl
 
 all: build up ## Construit les images puis démarre l'ensemble des services
@@ -44,10 +44,13 @@ up: ## Démarre l'ensemble des conteneurs Docker en arrière-plan et affiche leu
 	@mkdir -p logs
 	$(DOCKER_COMPOSE) up -d $(SERVICES)
 	@echo "=============================================================================="
-	@echo "  Frontend Streamlit    : http://localhost:8000"
-	@echo "  Backend API (Swagger) : http://localhost:8080/docs"
-	@echo "  LiteLLM Proxy         : http://localhost:4000"
-	@echo "  Langfuse Local        : http://localhost:3000"
+	@echo "  Frontend Streamlit         : http://localhost:8000"
+	@echo "  Backend API (Swagger)      : http://localhost:8080/docs"
+	@echo "  LiteLLM Proxy              : http://localhost:4000"
+	@echo "  Embeddings Service (384d)  : http://localhost:8001/health"
+	@echo "  Langfuse Local             : http://localhost:3000"
+	@echo "  PostgreSQL RAG (pgvector)  : localhost:5433"
+	@echo "  Redis Cache                : localhost:6379"
 	@echo "=============================================================================="
 
 stop: down ## Alias de 'make down' : arrête et supprime les conteneurs actifs
@@ -76,6 +79,18 @@ logs-json: ## Affiche les traces techniques locales du Logger JSON structuré (l
 	else \
 		echo "Aucun fichier de log JSON trouvé dans $(LOG_FILE)."; \
 	fi
+
+flush-cache: ## Vide le cache Redis (embeddings, recherche RAG et LiteLLM)
+	@echo "--> Vidage du cache Redis..."
+	$(DOCKER_COMPOSE) exec -T redis redis-cli FLUSHDB
+	@echo "--> Cache Redis vidé avec succès."
+
+ingest: ## Déclenche l'ingestion RAGOps (CSV + Markdown) via POST /api/v1/ingest
+	@echo "--> Lancement du pipeline d'ingestion RAGOps..."
+	@TOKEN=$$(grep -E '^API_SECRET_TOKEN=' .env 2>/dev/null | head -n1 | cut -d'=' -f2- | tr -d '"' | tr -d "'" | tr -d '\r' | xargs); \
+	if [ -z "$$TOKEN" ]; then TOKEN="nexus-v1-secret-bearer-token-2026"; fi; \
+	curl -sS -f -X POST http://localhost:8080/api/v1/ingest \
+		-H "Authorization: Bearer $$TOKEN" | python3 -m json.tool
 
 test: ## Exécute la suite de tests unitaires et fonctionnels via uv run pytest
 	uv run pytest -v

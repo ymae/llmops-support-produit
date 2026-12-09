@@ -9,20 +9,27 @@ Ce module expose :
   dans le Logger JSON structuré ainsi que dans Langfuse local.
 - `GET /api/v1/history/{session_id}` : consultation de l'historique conversationnel d'une session.
 - `DELETE /api/v1/history/{session_id}` : réinitialisation de l'historique d'une session.
+- `POST /api/v1/ingest` : ingestion idempotente des CSV métier et des guides Markdown V2.
 """
 
+import asyncio
 from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+import httpx
+import psycopg
+import redis
 
 from src.backend.api.dependencies import get_current_operator, run_llm_safely
 from src.backend.core.chains import generate_chat_response
+from src.backend.core.config import get_settings
 from src.backend.core.schemas import (
     ChatRequest,
     ChatResponse,
     HistoryResponse,
+    IngestResponse,
     LoginRequest,
     OperatorUser,
     TokenResponse,
@@ -34,6 +41,7 @@ from src.backend.core.security import (
 )
 from src.backend.memory import session_memory
 from src.backend.observability.logger import log_structured_event
+from src.backend.rag.ingest import run_full_ingestion
 
 
 # Instanciation de l'application FastAPI
@@ -43,7 +51,7 @@ app = FastAPI(
         "API Backend pour l'assistant Support Produit Nexus "
         "destiné aux agents et responsables du support technique."
     ),
-    version="1.0.0",
+    version="2.0.0",
 )
 
 
@@ -105,20 +113,133 @@ async def validation_exception_handler(
     )
 
 
+def _check_postgres_health(database_url: str) -> str:
+    """Vérifie la disponibilité de PostgreSQL + pgvector via une requête `SELECT 1`.
+
+    Args:
+        database_url: Chaîne de connexion PostgreSQL cible.
+
+    Returns:
+        `"ok"` si la connexion et la requête réussissent, sinon un code d'erreur sans secret.
+    """
+    try:
+        with psycopg.connect(database_url, connect_timeout=2) as conn:
+            conn.execute("SELECT 1")
+        return "ok"
+    except Exception as exc:
+        return f"error:{type(exc).__name__}"
+
+
+def _check_redis_health(redis_url: str) -> str:
+    """Vérifie la disponibilité du cache Redis via la commande `PING`.
+
+    Args:
+        redis_url: URL de connexion Redis cible.
+
+    Returns:
+        `"ok"` si Redis répond au ping, sinon un code d'erreur sans secret.
+    """
+    client: redis.Redis | None = None
+    try:
+        client = redis.Redis.from_url(
+            redis_url,
+            socket_connect_timeout=2,
+            socket_timeout=2,
+        )
+        if client.ping():
+            return "ok"
+        return "error:PingFailed"
+    except Exception as exc:
+        return f"error:{type(exc).__name__}"
+    finally:
+        if client is not None:
+            client.close()
+
+
+async def _check_embeddings_health(
+    embeddings_service_url: str,
+    expected_dimension: int,
+) -> str:
+    """Vérifie la disponibilité du service local d'embeddings et sa dimension vectorielle.
+
+    Args:
+        embeddings_service_url: URL de base de l'API OpenAI-compatible (`/v1`).
+        expected_dimension: Dimension attendue des vecteurs (`384`).
+
+    Returns:
+        `"ok"` si `/health` répond avec la dimension attendue, sinon un code d'erreur.
+    """
+    base_url = embeddings_service_url.rstrip("/").removesuffix("/v1")
+    health_url = f"{base_url}/health"
+    try:
+        async with httpx.AsyncClient(timeout=3.0) as client:
+            response = await client.get(health_url)
+            if response.status_code != status.HTTP_200_OK:
+                return f"error:HTTP{response.status_code}"
+            payload = response.json()
+            if (
+                payload.get("status") == "ok"
+                and payload.get("dimension") == expected_dimension
+            ):
+                return "ok"
+            return "error:InvalidModelState"
+    except Exception as exc:
+        return f"error:{type(exc).__name__}"
+
+
 @app.get("/health", tags=["Monitoring"])
-async def health_check() -> dict[str, str]:
-    """Vérifie l'état de santé du microservice Backend API.
+async def health_check() -> dict[str, Any]:
+    """Vérifie l'état de santé du microservice Backend API et des services RAGOps V2.
+
+    Lorsque `RAG_ENABLED` est actif, sonde PostgreSQL (`nexus-rag-db`), Redis et le
+    service d'embeddings local (`384` dimensions) sans exposer de secrets.
 
     Args:
         Aucun argument requis.
 
     Returns:
-        Un dictionnaire indiquant le statut opérationnel et la version du service.
+        Un dictionnaire indiquant le statut global (`ok` ou `degraded`), la version
+        et l'état détaillé de chaque dépendance RAGOps.
     """
+    settings = get_settings()
+    if not settings.rag_enabled:
+        return {
+            "status": "ok",
+            "service": "nexus-support-backend-api",
+            "version": "2.0.0-rag",
+            "rag_enabled": False,
+            "checks": {
+                "postgres": "disabled",
+                "redis": "disabled",
+                "embeddings": "disabled",
+            },
+        }
+
+    # Exécution parallèle des sondes réseau vers PostgreSQL, Redis et Embeddings
+    pg_status, redis_status, embeddings_status = await asyncio.gather(
+        asyncio.to_thread(_check_postgres_health, settings.rag_database_url),
+        asyncio.to_thread(_check_redis_health, settings.redis_url),
+        _check_embeddings_health(
+            settings.embeddings_service_url,
+            settings.embedding_dimension,
+        ),
+    )
+
+    checks = {
+        "postgres": pg_status,
+        "redis": redis_status,
+        "embeddings": embeddings_status,
+    }
+    overall_status = (
+        "ok" if all(value == "ok" for value in checks.values()) else "degraded"
+    )
+
     return {
-        "status": "ok",
+        "status": overall_status,
         "service": "nexus-support-backend-api",
-        "version": "1.0.0-baseline",
+        "version": "2.0.0-rag",
+        "rag_enabled": True,
+        "checks": checks,
     }
 
 
@@ -313,3 +434,57 @@ async def clear_session_history_endpoint(
     """
     session_memory.clear_history(session_id)
     return {"status": "cleared", "session_id": session_id}
+
+
+@app.post(
+    "/api/v1/ingest",
+    response_model=IngestResponse,
+    status_code=status.HTTP_200_OK,
+    tags=["RAGOps Ingestion"],
+)
+async def ingest_corpus_endpoint(
+    current_operator: OperatorUser = Depends(get_current_operator),
+) -> IngestResponse:
+    """Exécute le pipeline idempotent d'ingestion CSV et Markdown dans PostgreSQL + Redis.
+
+    Protégé par `HTTPBearer` (JWT HS256 ou `API_SECRET_TOKEN`) via `get_current_operator`.
+
+    Args:
+        current_operator: Opérateur authentifié déclenchant l'ingestion.
+
+    Returns:
+        Un objet `IngestResponse` résumant les volumes traités et le cache Redis.
+
+    Raises:
+        HTTPException: `404` si un fichier source manque, ou `502` si une erreur
+            infrastructurelle (PostgreSQL ou LiteLLM Embeddings) survient.
+    """
+    settings = get_settings()
+    try:
+        return await asyncio.to_thread(run_full_ingestion, settings)
+    except FileNotFoundError as exc:
+        log_structured_event(
+            event="rag_ingest_error",
+            message=f"Fichier source manquant lors de l'ingestion : {exc}",
+            level="ERROR",
+            operator_id=current_operator.username,
+            operator_role=current_operator.role.value,
+            status_code=status.HTTP_404_NOT_FOUND,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    except Exception as exc:
+        log_structured_event(
+            event="rag_ingest_error",
+            message=f"Échec du pipeline d'ingestion RAGOps : {exc}",
+            level="ERROR",
+            operator_id=current_operator.username,
+            operator_role=current_operator.role.value,
+            status_code=status.HTTP_502_BAD_GATEWAY,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Échec du pipeline d'ingestion RAGOps : {exc}",
+        ) from exc

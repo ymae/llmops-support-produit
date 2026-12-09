@@ -132,6 +132,109 @@ class Settings(BaseSettings):
         description="Hôte de l'instance Langfuse locale (surchargé par http://langfuse-server:3000 dans Docker).",
     )
 
+    # --- 7. Infrastructure RAGOps V2 (PostgreSQL pgvector, Redis, Embeddings & Chunking) ---
+    rag_enabled: bool = Field(
+        default=True,
+        description="Active le pipeline RAGOps V2 (PostgreSQL/pgvector, Redis, Embeddings locaux).",
+    )
+    rag_postgres_user: str = Field(
+        default="nexus_rag",
+        description="Utilisateur de la base PostgreSQL dédiée au RAGOps V2.",
+    )
+    rag_postgres_password: str = Field(
+        default="nexus-rag-local-pass",
+        description="Mot de passe de la base PostgreSQL dédiée au RAGOps V2.",
+    )
+    rag_postgres_db: str = Field(
+        default="nexus_rag",
+        description="Nom de la base PostgreSQL dédiée au RAGOps V2.",
+    )
+    rag_database_url: str = Field(
+        default="postgresql://nexus_rag:nexus-rag-local-pass@localhost:5433/nexus_rag",
+        description="URL de connexion PostgreSQL + pgvector (surchargée par nexus-rag-db:5432 dans Docker).",
+    )
+    redis_host: str = Field(
+        default="localhost",
+        description="Hôte du serveur Redis utilisé pour le cache embeddings/recherche/LiteLLM.",
+    )
+    redis_port: int = Field(
+        default=6379,
+        gt=0,
+        description="Port TCP du serveur Redis.",
+    )
+    redis_url: str = Field(
+        default="redis://localhost:6379/0",
+        description="URL de connexion Redis (surchargée par redis://redis:6379/0 dans Docker).",
+    )
+    redis_embedding_ttl_seconds: int = Field(
+        default=86400,
+        gt=0,
+        description="Durée de vie (en secondes) des embeddings mis en cache dans Redis.",
+    )
+    redis_search_ttl_seconds: int = Field(
+        default=3600,
+        gt=0,
+        description="Durée de vie (en secondes) des résultats de recherche hybride en cache Redis.",
+    )
+    embeddings_service_url: str = Field(
+        default="http://localhost:8001/v1",
+        description="URL du microservice local d'embeddings (surchargée dans Docker).",
+    )
+    embedding_model_name: str = Field(
+        default="sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+        description="Nom exact du modèle FastEmbed utilisé pour générer les vecteurs 384d.",
+    )
+    litellm_embedding_model_name: str = Field(
+        default="nexus-embeddings",
+        description="Alias du modèle d'embeddings déclaré dans LiteLLM Proxy.",
+    )
+    embedding_dimension: int = Field(
+        default=384,
+        gt=0,
+        description="Dimension vectorielle attendue pour pgvector (384).",
+    )
+    embedding_batch_size: int = Field(
+        default=32,
+        ge=1,
+        le=32,
+        description="Taille maximale d'un lot de textes envoyé au service d'embeddings.",
+    )
+    chunk_size: int = Field(
+        default=512,
+        gt=0,
+        description="Taille cible (en caractères) des chunks Markdown pour l'ingestion RAG.",
+    )
+    chunk_overlap: int = Field(
+        default=50,
+        ge=0,
+        description="Chevauchement (en caractères) entre deux chunks Markdown consécutifs.",
+    )
+    rag_top_k: int = Field(
+        default=5,
+        gt=0,
+        description="Nombre final de chunks documentaires retenus après reranking cosinus.",
+    )
+    rag_candidates_limit: int = Field(
+        default=20,
+        gt=0,
+        description="Nombre maximal de candidats remontés par la recherche SQL RRF avant reranking.",
+    )
+    rag_rrf_k: int = Field(
+        default=60,
+        gt=0,
+        description="Constante de lissage k pour la formule Reciprocal Rank Fusion (RRF).",
+    )
+    rag_min_similarity_threshold: float = Field(
+        default=0.35,
+        ge=0.0,
+        le=1.0,
+        description="Seuil minimal de similarité cosinus en dessous duquel aucune source n'est jugée fiable.",
+    )
+    data_dir: str = Field(
+        default="donnees",
+        description="Répertoire racine contenant les données tabulaires CSV et les guides Markdown.",
+    )
+
     def get_resolved_log_path(self) -> Path:
         """Résout le chemin du fichier de log JSON et garantit l'existence du dossier parent.
 

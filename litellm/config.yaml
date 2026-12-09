@@ -9,11 +9,25 @@ model_list:
       api_key: os.environ/GROQ_API_KEY
       timeout: 30
       max_retries: 2
+  - model_name: nexus-embeddings
+    litellm_params:
+      model: openai/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2
+      api_base: os.environ/EMBEDDINGS_SERVICE_URL
+      api_key: "sk-nexus-local-embeddings"
+      timeout: 30
 
 litellm_settings:
   drop_params: true
   set_verbose: false
   request_timeout: 30
+  cache: true
+  cache_params:
+    type: "redis"
+    host: os.environ/REDIS_HOST
+    port: os.environ/REDIS_PORT
+    ttl: 3600
+    namespace: "litellm"
+    supported_call_types: ["completion", "acompletion"]
 
 general_settings:
   master_key: os.environ/LITELLM_MASTER_KEY

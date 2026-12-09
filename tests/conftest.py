@@ -56,6 +56,8 @@ def isolated_test_environment(
     monkeypatch.setenv("LANGFUSE_HOST", "http://localhost:3000")
     monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-lf-local-nexus")
     monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-lf-local-nexus")
+    # Désactivation du pipeline RAGOps par défaut pour préserver la non-régression des tests V1 hors-ligne
+    monkeypatch.setenv("RAG_ENABLED", "false")
 
     # Réinitialisation des caches singletons et de la mémoire avant le test
     get_settings.cache_clear()
