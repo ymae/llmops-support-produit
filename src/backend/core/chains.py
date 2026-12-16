@@ -1,7 +1,11 @@
 """Chaînes LangChain (LCEL) et orchestration métier de l'assistant Support Produit.
 
-Ce module combine l'approche LCEL avec les règles de gouvernance humaine (Human-in-the-Loop, escalade Manager) 
-et d'observabilité locale (Langfuse + Logger JSONL). 
+Ce module orchestre le traitement complet d'un ticket support :
+- En mode V2 (`RAG_ENABLED=true`) : workflow déterministe SQL + recherche hybride
+  Meilisearch + reranking cosinus + règles d'escalade/refus + trace unifiée
+  Langfuse (3 Spans + LLM) et réponse strictement sourcée.
+- En mode V1 (`RAG_ENABLED=false`) : préservation exacte du comportement Baseline V1
+  pour garantir la non-régression des tests hors-ligne V1.
 """
 
 from functools import lru_cache
@@ -21,18 +25,21 @@ from src.backend.core.schemas import (
     ClientContext,
     SeverityLevel,
 )
+from src.backend.core.workflow import run_rag_workflow
 from src.backend.memory import session_memory
 from src.backend.observability.langfuse_client import (
     create_langfuse_handler,
+    create_v2_langfuse_trace,
+    finalize_v2_langfuse_trace,
     flush_langfuse_handler,
 )
 from src.backend.prompts.support_prompts import (
     build_langchain_messages,
+    build_v2_langchain_messages,
     convert_history_to_messages,
     support_chat_prompt,
 )
-from langchain_core.messages import SystemMessage
-from src.backend.core.search_service import search_chunks
+
 
 @lru_cache(maxsize=1)
 def get_support_chat_chain() -> Runnable:
@@ -52,7 +59,7 @@ def get_support_chat_chain() -> Runnable:
 
 
 def evaluate_escalation_needed(request: ChatRequest) -> bool:
-    """Détermine de façon déterministe si le ticket requiert une escalade humaine.
+    """Détermine de façon déterministe (mode V1) si le ticket requiert une escalade humaine.
 
     Une escalade vers le Responsable Support est obligatoire lorsque la sévérité
     du ticket est `CRITICAL` ou lorsque le message mentionne un incident de sécurité
@@ -106,18 +113,17 @@ async def invoke_litellm_chat(
 
 
 async def generate_chat_response(request: ChatRequest) -> ChatResponse:
-    """Orchestre le traitement complet d'une requête support.
+    """Orchestre le traitement complet d'une requête support (V2 RAG ou repli V1).
 
-    Récupére l'historique depuis `session_memory` si non fourni, assemble les
-    messages via `support_chat_prompt`, initialise la trace Langfuse,
-    interroge LiteLLM Proxy, enregistre l'échange en mémoire thread-safe et
-    construit l'objet `ChatResponse` validé par Pydantic.
+    Récupère l'historique depuis `session_memory` si non fourni, puis route vers
+    la chaîne Baseline V1 (`RAG_ENABLED=false`) ou vers le workflow complet V2
+    (`run_rag_workflow` + trace Langfuse V2 + prompt enrichi + mémoire session).
 
     Args:
         request: Objet `ChatRequest` validé contenant la demande de l'agent support.
 
     Returns:
-        Un objet `ChatResponse` conforme.
+        Un objet `ChatResponse` conforme, sourcé en V2 et assorti des drapeaux HitL.
 
     Raises:
         Exception: Propulse toute erreur d'inférence pour traitement HTTP par l'API.
@@ -134,29 +140,78 @@ async def generate_chat_response(request: ChatRequest) -> ChatResponse:
     )
     enriched_request = request.model_copy(update={"history": effective_history})
 
-    # Assemblage des messages via le ChatPromptTemplate et création du handler Langfuse
-    messages = build_langchain_messages(enriched_request)
+    if not settings.rag_enabled:
+        # Mode Baseline V1 préservé pour la non-régression des tests unitaires hors-ligne
+        messages = build_langchain_messages(enriched_request)
+        langfuse_handler = create_langfuse_handler(enriched_request, trace_id, settings)
+        callbacks = [langfuse_handler] if langfuse_handler is not None else []
 
-    # Recherche des extraits de documentation liés à la question
-    chunks = (await search_chunks(request.message, k=4))["hits"]
+        answer_text = await invoke_litellm_chat(
+            messages=messages,
+            callbacks=callbacks,
+            settings=settings,
+        )
+        flush_langfuse_handler(langfuse_handler, enriched_request, trace_id)
 
-    # Ajout des extraits à ce que reçoit le modèle
-    if chunks:
-        extraits = "\n\n".join(f"[{c['source']}]\n{c['content']}" for c in chunks)
-        messages.insert(1, SystemMessage(content=f"Appuie-toi sur ces extraits de la documentation :\n\n{extraits}"))
+        # Enregistrement thread-safe de l'échange dans la mémoire de session backend
+        session_memory.add_exchange(
+            session_id=request.session_id,
+            user_message=request.message,
+            assistant_answer=answer_text,
+            client_id=request.client_id,
+            severity=request.severity.value,
+            operator_id=request.operator_id,
+            trace_id=trace_id,
+        )
 
-    langfuse_handler = create_langfuse_handler(enriched_request, trace_id, settings)
-    callbacks = [langfuse_handler] if langfuse_handler is not None else []
+        return ChatResponse(
+            answer=answer_text,
+            client_context=ClientContext(
+                client_id=request.client_id,
+                severity=request.severity,
+            ),
+            sources=[],
+            requires_human_validation=True,
+            escalation_required=evaluate_escalation_needed(request),
+            trace_id=trace_id,
+        )
 
-    # Appel asynchrone au LLM via la passerelle LiteLLM Proxy
+    # --- Mode V2 : Workflow RAGOps complet (SQL + Meilisearch + Rerank + Escalade) ---
+    workflow_result = await run_rag_workflow(enriched_request, settings=settings)
+
+    langfuse_session = create_v2_langfuse_trace(
+        request=enriched_request,
+        trace_id=trace_id,
+        workflow_result=workflow_result,
+        settings=settings,
+    )
+    callbacks = (
+        [langfuse_session.langchain_handler]
+        if langfuse_session is not None and langfuse_session.langchain_handler is not None
+        else []
+    )
+
+    messages = build_v2_langchain_messages(
+        request=enriched_request,
+        workflow_result=workflow_result,
+        settings=settings,
+    )
+
     answer_text = await invoke_litellm_chat(
         messages=messages,
         callbacks=callbacks,
         settings=settings,
     )
 
-    # Flush non bloquant du handler Langfuse
-    flush_langfuse_handler(langfuse_handler, enriched_request, trace_id)
+    escalation_needed = workflow_result.escalation_decision.escalation_required
+    finalize_v2_langfuse_trace(
+        session=langfuse_session,
+        request=enriched_request,
+        trace_id=trace_id,
+        answer_text=answer_text,
+        sources=workflow_result.sources,
+        escalation_required=escalation_needed,
+    )
 
     # Enregistrement thread-safe de l'échange dans la mémoire de session backend
     session_memory.add_exchange(
@@ -169,16 +224,10 @@ async def generate_chat_response(request: ChatRequest) -> ChatResponse:
         trace_id=trace_id,
     )
 
-    # Détermination des indicateurs de gouvernance humaine
-    escalation_needed = evaluate_escalation_needed(request)
-
     return ChatResponse(
         answer=answer_text,
-        client_context=ClientContext(
-            client_id=request.client_id,
-            severity=request.severity,
-        ),
-        sources=list(dict.fromkeys(c["source"] for c in chunks)),
+        client_context=workflow_result.client_context,
+        sources=workflow_result.sources,
         requires_human_validation=True,
         escalation_required=escalation_needed,
         trace_id=trace_id,

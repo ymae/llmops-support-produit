@@ -220,12 +220,36 @@ class ChatRequest(BaseModel):
         return normalized_id
 
 
+class KnownIssueSummary(BaseModel):
+    """Résumé structuré d'un incident connu identifié dans `known_issues`.
+
+    Attributes:
+        issue_id: Code unique de l'incident connu (ex: `KI-007`).
+        component: Composant logiciel impacté (ex: `core`, `backup`).
+        title: Titre synthétique de l'anomalie.
+        symptoms: Symptômes observés chez le client.
+        workaround: Solution de contournement validée pour la version concernée.
+        fixed_in_version: Version corrigée cible.
+        severity: Niveau de sévérité intrinsèque de l'incident connu.
+        match_score: Score combiné de pertinence calculé par le workflow V2.
+    """
+
+    issue_id: str = Field(..., description="Identifiant unique de l'incident connu (ex: KI-007).")
+    component: str = Field(..., description="Composant applicatif concerné.")
+    title: str = Field(..., description="Intitulé de l'incident connu.")
+    symptoms: str = Field(..., description="Symptômes documentés.")
+    workaround: str = Field(..., description="Solution de contournement recommandée.")
+    fixed_in_version: str = Field(..., description="Version intégrant le correctif définitif.")
+    severity: str = Field(..., description="Criticité répertoriée de l'incident.")
+    match_score: float = Field(default=0.0, description="Score hybride de détection.")
+
+
 class ClientContext(BaseModel):
     """Sous-schéma décrivant le contexte client restitué dans la réponse.
 
-    Ce schéma transporte le `client_id` et la sévérité sélectionnée, 
-    tout en réservant les champs `product_version` et `sla_level`
-    qui seront ajoutés en V2 avec le croisement CSV.
+    Préserve tous les champs V1 tout en transportant les métadonnées métier V2
+    issues de PostgreSQL (`clients`, `product_versions`, `sla_matrix`, `known_issues`)
+    et les motifs d'escalade calculés par le workflow déterministe.
     """
 
     client_id: str = Field(
@@ -247,6 +271,38 @@ class ClientContext(BaseModel):
     mode: str = Field(
         default="V1_BASELINE_PASSTHROUGH",
         description="Mode de fonctionnement du moteur d'enrichissement métier.",
+    )
+    company_name: Optional[str] = Field(
+        default=None,
+        description="Raison sociale du client issue de PostgreSQL (`clients`).",
+    )
+    contract_type: Optional[str] = Field(
+        default=None,
+        description="Gamme de contrat (`Enterprise`, `Business`, `Starter`).",
+    )
+    version_status: Optional[str] = Field(
+        default=None,
+        description="État du cycle de vie de la version (`current`, `supported`, `maintenance_only`, `end_of_life`).",
+    )
+    sla_first_response_hours: Optional[float] = Field(
+        default=None,
+        description="Délai contractuel de première réponse en heures.",
+    )
+    sla_resolution_target_hours: Optional[float] = Field(
+        default=None,
+        description="Délai cible contractuel de résolution en heures.",
+    )
+    sla_escalation_hours: Optional[float] = Field(
+        default=None,
+        description="Seuil horaire d'escalade contractuelle.",
+    )
+    known_issues: list[KnownIssueSummary] = Field(
+        default_factory=list,
+        description="Incidents connus `KI-xxx` détectés et filtrés sur la version du client.",
+    )
+    escalation_reasons: list[str] = Field(
+        default_factory=list,
+        description="Motifs déterministes ayant déclenché une escalade ou un refus.",
     )
 
 
@@ -374,4 +430,67 @@ class Document(BaseModel):
     metadata: dict[str, Any] = Field(
         default_factory=dict,
         description="Métadonnées du document.",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Schémas d'Ingestion RAGOps (/api/v1/ingest)
+# ---------------------------------------------------------------------------
+
+
+class IngestResponse(BaseModel):
+    """Réponse structurée retournée par le pipeline d'ingestion `POST /api/v1/ingest`.
+
+    Attributes:
+        status: Statut d'exécution du pipeline (`"ok"`).
+        csv_counts: Nombre de lignes insérées ou mises à jour par table CSV.
+        markdown_documents_count: Nombre de guides Markdown ingérés.
+        meilisearch_documents_indexed: Nombre total de documents indexés dans Meilisearch.
+        chunks_created: Nombre total de chunks documentaires indexés dans Meilisearch.
+        embeddings_total: Nombre total de vecteurs traités (incidents connus + chunks).
+        embedding_cache_hits: Nombre de vecteurs servis depuis un cache applicatif.
+        embedding_cache_misses: Nombre de vecteurs calculés via LiteLLM Proxy / TEI.
+        corpus_version: Numéro de version du corpus indexé.
+        duration_ms: Durée totale d'exécution de l'ingestion en millisecondes.
+    """
+
+    status: str = Field(
+        default="ok",
+        description="Statut global du pipeline d'ingestion.",
+    )
+    csv_counts: dict[str, int] = Field(
+        default_factory=dict,
+        description="Nombre de lignes upsertées pour chaque table CSV.",
+    )
+    markdown_documents_count: int = Field(
+        default=0,
+        description="Nombre de documents Markdown segmentés et indexés.",
+    )
+    meilisearch_documents_indexed: int = Field(
+        default=0,
+        description="Nombre total de documents indexés dans Meilisearch (Markdown + CSV).",
+    )
+    chunks_created: int = Field(
+        default=0,
+        description="Nombre total de chunks indexés dans Meilisearch.",
+    )
+    embeddings_total: int = Field(
+        default=0,
+        description="Nombre total de vecteurs traités durant l'ingestion.",
+    )
+    embedding_cache_hits: int = Field(
+        default=0,
+        description="Nombre d'embeddings récupérés depuis le cache.",
+    )
+    embedding_cache_misses: int = Field(
+        default=0,
+        description="Nombre d'embeddings calculés via LiteLLM Proxy / TEI.",
+    )
+    corpus_version: int = Field(
+        default=1,
+        description="Version courante du corpus RAG.",
+    )
+    duration_ms: float = Field(
+        ...,
+        description="Temps total d'exécution en millisecondes.",
     )

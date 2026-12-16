@@ -2,12 +2,12 @@
 # Makefile - Support Produit Nexus Platform 
 # ============================================
 
-.PHONY: all help setup build start up stop down rebuild restart status ps logs logs-json test tests ingest clean
+.PHONY: all help setup build start up stop down rebuild restart status ps logs logs-json test tests ingest ingest-cli clean
 
 .DEFAULT_GOAL := help
 
 DOCKER_COMPOSE := docker compose
-SERVICES := langfuse-db langfuse-server litellm-proxy backend-api frontend prometheus grafana node-exporter
+SERVICES := postgres meilisearch meili-init tei-embeddings redis langfuse-db langfuse-server litellm-proxy backend-api frontend prometheus grafana node-exporter
 LOG_FILE := logs/app.jsonl
 
 all: build up ## Construit les images puis démarre l'ensemble des services
@@ -48,6 +48,7 @@ up: ## Démarre l'ensemble des conteneurs Docker en arrière-plan et affiche leu
 	@echo "  Backend API (Swagger) : http://localhost:8080/docs"
 	@echo "  LiteLLM Proxy         : http://localhost:4000"
 	@echo "  Langfuse Local        : http://localhost:3000"
+	@echo "  PostgreSQL Metadata   : localhost:5433"
 	@echo "  Meilisearch           : http://localhost:7700"
 	@echo "  Prometheus            : http://localhost:9090"
 	@echo "  Grafana               : http://localhost:3001"
@@ -90,8 +91,24 @@ tests: ## Exécute les tests unitaires et d'intégration dans le conteneur dédi
 	$(DOCKER_COMPOSE) stop backend-api; \
 	exit $$status
 
-ingest: ## Indexe les documents Markdown et les CSV (tickets, problèmes connus) dans Meilisearch (il faut que les services soient démarrés)
-	MEILI_URL=http://localhost:7700 LITELLM_PROXY_URL=http://localhost:4000/v1 \
+ingest: ## Indexe les documents Markdown et les CSV (PostgreSQL + Meilisearch) via POST /api/v1/ingest
+	@echo "--> Lancement du pipeline d'ingestion RAGOps..."
+	@TOKEN=$$(grep -E '^API_SECRET_TOKEN=' .env 2>/dev/null | head -n1 | cut -d'=' -f2- | tr -d '"' | tr -d "'" | tr -d '\r' | xargs); \
+	if [ -z "$$TOKEN" ]; then TOKEN="nexus-v1-secret-bearer-token-2026"; fi; \
+	RESP=$$(curl -sS -w "\n%{http_code}" -X POST http://localhost:8080/api/v1/ingest \
+		-H "Authorization: Bearer $$TOKEN"); \
+	HTTP_CODE=$$(printf '%s\n' "$$RESP" | tail -n1); \
+	BODY=$$(printf '%s\n' "$$RESP" | sed '$$d'); \
+	if [ -n "$$BODY" ]; then \
+		printf '%s\n' "$$BODY" | python3 -m json.tool 2>/dev/null || printf '%s\n' "$$BODY"; \
+	fi; \
+	case "$$HTTP_CODE" in \
+		2*) ;; \
+		*) echo "Erreur HTTP $$HTTP_CODE lors de l'ingestion."; exit 1 ;; \
+	esac
+
+ingest-cli: ## Indexe les documents Markdown et les CSV en mode CLI direct (PostgreSQL + Meilisearch)
+	POSTGRES_URI=postgresql://ragops:pass_defaut_postgres@localhost:5433/metadata MEILI_URL=http://localhost:7700 LITELLM_PROXY_URL=http://localhost:4000/v1 \
 		uv run python -m src.backend.core.ingestion
 
 clean: ## Nettoie les caches Python/pytest et les conteneurs Docker orphelins

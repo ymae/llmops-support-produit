@@ -152,8 +152,8 @@ class Settings(BaseSettings):
         description="URL interne du serveur Meilisearch.",
     )
     MEILI_KEY: str = Field(
-        default="",
-        description="Clé maîtresse Meilisearch (à définir dans `.env`).",
+        default="macle-meilisearch",
+        description="Clé maîtresse Meilisearch (surchargeable dans `.env`).",
     )
     MEILI_INDEX: str = Field(
         default="documents",
@@ -182,10 +182,45 @@ class Settings(BaseSettings):
         description="Accès direct au serveur d'embeddings TEI.",
     )
 
-    # --- 9. RAG : base de métadonnées PostgreSQL ---
+    # --- 9. RAG : base de métadonnées PostgreSQL & paramètres workflow V2 ---
     POSTGRES_URI: str = Field(
         default="postgresql://ragops:pass_defaut_postgres@postgres:5432/metadata",
         description="URI de la base de métadonnées.",
+    )
+    rag_enabled: bool = Field(
+        default=True,
+        description="Active le workflow RAG V2 (PostgreSQL + Meilisearch) ; false conserve le mode V1 Baseline.",
+    )
+    data_dir: str = Field(
+        default="donnees",
+        description="Répertoire racine contenant les données tabulaires CSV et les guides Markdown.",
+    )
+    rag_top_k: int = Field(
+        default=5,
+        gt=0,
+        description="Nombre final de chunks documentaires retenus après reranking cosinus.",
+    )
+    rag_candidates_limit: int = Field(
+        default=20,
+        gt=0,
+        description="Nombre maximal de candidats remontés par Meilisearch avant reranking.",
+    )
+    rag_max_chunks_per_doc: int = Field(
+        default=2,
+        gt=0,
+        description="Nombre maximal de fragments retenus par document source lors du reranking.",
+    )
+    rag_min_similarity_threshold: float = Field(
+        default=0.35,
+        ge=0.0,
+        le=1.0,
+        description="Seuil minimal de similarité cosinus en dessous duquel aucune source n'est jugée fiable.",
+    )
+    rag_semantic_ratio: float = Field(
+        default=0.8,
+        ge=0.0,
+        le=1.0,
+        description="Poids de la composante sémantique dans la recherche hybride Meilisearch.",
     )
 
     def get_resolved_log_path(self) -> Path:
