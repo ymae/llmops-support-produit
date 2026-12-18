@@ -481,3 +481,72 @@ make evaluate
 Exécution de l'analyse Evidently...
 Tickets : 8 | erreurs : 0 | mots attendus : 89% | issue connue : 38%
 ```
+
+Le taux d'issue connue est très bas.
+
+Dans la fonction known_issue_ok() il ne reconnaissait pas les caracètres Unicode 
+```
+    ## On remplace les tirets Unicode par le tiret ASCII pour éviter les faux négatifs.
+    text = UNICODE_DASHES_REGEX.sub("-", answer + " " + " ".join(sources))
+```
+
+```
+[EVAL-001] OK
+    mots attendus :
+        attendu: nexus.connectors,DataConnector,3.1.1
+        trouvés : ['nexus.connectors', 'dataconnector', '3.1.1'] | manquants : []
+    sources attendus :
+        attendu : KI-007
+        cités : ['KI-007'] | trouvé
+[EVAL-002] OK
+    mots attendus :
+        attendu: webhook,payload,task_completed,documentation
+        trouvés : ['webhook', 'task_completed', 'documentation'] | manquants : ['payload']
+    sources attendus :
+        attendu : aucune
+        cités : ['KI-016']
+[EVAL-003] OK
+    mots attendus :
+        attendu: async,polling,/export/async
+        trouvés : ['async', 'polling', '/export/async'] | manquants : []
+    sources attendus :
+        attendu : KI-003
+        cités : ['KI-003'] | trouvé
+[EVAL-004] OK
+    mots attendus :
+        attendu: Entity ID,nexus://prod,SAML
+        trouvés : ['entity id', 'nexus://prod', 'saml'] | manquants : []
+    sources attendus :
+        attendu : KI-005
+        cités : ['KI-005'] | trouvé
+[EVAL-005] OK
+    mots attendus :
+        attendu: cache,localStorage,session
+        trouvés : ['cache', 'localstorage', 'session'] | manquants : []
+    sources attendus :
+        attendu : KI-009
+        cités : ['KI-009'] | trouvé
+[EVAL-006] OK
+    mots attendus :
+        attendu: permissions,token,admin
+        trouvés : ['token', 'admin'] | manquants : ['permissions']
+    sources attendus :
+        attendu : aucune
+        cités : []
+[EVAL-007] OK
+    mots attendus :
+        attendu: autosave,Settings,Forms
+        trouvés : ['autosave', 'settings', 'forms'] | manquants : []
+    sources attendus :
+        attendu : KI-014
+        cités : ['KI-014'] | trouvé
+[EVAL-008] OK
+    mots attendus :
+        attendu: 3.10,3.11,Python 3.12
+        trouvés : ['3.10', '3.11'] | manquants : ['python 3.12']
+    sources attendus :
+        attendu : KI-002
+        cités : ['KI-002'] | trouvé
+Exécution de l'analyse Evidently...
+Tickets : 8 | erreurs : 0 | mots attendus : 89% | issue connue : 88%
+```
