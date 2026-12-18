@@ -167,7 +167,7 @@ def run_evaluation() -> None:
     df = collect_answers()
 
     dataset = build_dataset(df)
-    reference_dataset = load_reference_dataset(df)  # None si pas encore de référence (utilisée à l'étape 3 : dérive)
+    reference_dataset = load_reference_dataset(df)  # None si pas encore de référence
 
     print("Exécution de l'analyse Evidently...")
 
