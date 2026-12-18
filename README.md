@@ -487,6 +487,7 @@ Le taux d'issue connue est très bas.
 Dans la fonction known_issue_ok() il ne reconnaissait pas les caracètres Unicode 
 ```
     ## On remplace les tirets Unicode par le tiret ASCII pour éviter les faux négatifs.
+    UNICODE_DASHES_REGEX = re.compile(r"[\u002D\u2010-\u2015\u2212]")
     text = UNICODE_DASHES_REGEX.sub("-", answer + " " + " ".join(sources))
 ```
 

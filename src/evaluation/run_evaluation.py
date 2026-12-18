@@ -34,7 +34,7 @@ REFUSAL_REGEX = r"(?i)(cannot answer|don't know|do not know|je ne sais pas|impos
 KNOWN_ISSUE_REGEX = re.compile(r"KI-\d{3}")
 # Tirets Unicode (U+2010 à U+2015 dont le trait d'union insécable U+2011, et le signe moins U+2212)
 # que le LLM peut produire à la place du "-" ASCII (ex. "KI‑003").
-UNICODE_DASHES_REGEX = re.compile(r"[‐-―−]")
+UNICODE_DASHES_REGEX = re.compile(r"[\u002D\u2010-\u2015\u2212]")
 
 
 def login(client: httpx.Client) -> str:
@@ -81,7 +81,7 @@ def known_issue_ok(answer: str, sources: list[str], expected: str) -> float:
     """1.0 si l'issue connue attendue KI-xxx est citée ; si aucune n'est attendue (null), 1.0 si aucune n'est inventée."""
     ## On remplace les tirets Unicode par le tiret ASCII pour éviter les faux négatifs.
     text = UNICODE_DASHES_REGEX.sub("-", answer + " " + " ".join(sources))
-    
+
     cited = set(KNOWN_ISSUE_REGEX.findall(text))
     expected = str(expected).strip()
     if expected in ("", "null", "nan", "None"):
