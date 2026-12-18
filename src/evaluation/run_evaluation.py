@@ -17,7 +17,7 @@ import httpx
 import pandas as pd
 from evidently import DataDefinition, Dataset, Report
 from evidently.descriptors import OOVWordsPercentage, RegExp, Sentiment, TextLength
-from evidently.presets import TextEvals
+from evidently.presets import TextEvals, DataSummaryPreset
 
 ROOT = Path(__file__).resolve().parents[2]
 EVAL_CSV = ROOT / "donnees" / "jeux_evaluation" / "eval_tickets.csv"
@@ -146,7 +146,11 @@ def run_evaluation() -> None:
     )
 
     print("Exécution de l'analyse Evidently...")
-    snapshot = Report([TextEvals()]).run(reference_data=None, current_data=dataset)
+    #snapshot = Report([TextEvals()]).run(reference_data=None, current_data=dataset)
+
+    # on utilise DataSummaryPreset pour rajouter Keywords_Rate et KnownIssue_OK dans le rapport Evidently
+    snapshot = Report([TextEvals(),DataSummaryPreset(columns=["Keywords_Rate", "KnownIssue_OK"])]).run(reference_data=None, current_data=dataset)
+
     snapshot.save_html(str(REPORTS_DIR / "evaluation_report.html"))
     snapshot.save_json(str(REPORTS_DIR / "evaluation_report.json"))
     df.to_csv(REPORTS_DIR / "evaluation_answers.csv", index=False)
