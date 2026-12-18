@@ -17,11 +17,15 @@ import httpx
 import pandas as pd
 from evidently import DataDefinition, Dataset, Report
 from evidently.descriptors import OOVWordsPercentage, RegExp, Sentiment, TextLength
-from evidently.presets import TextEvals, DataSummaryPreset
+from evidently.presets import TextEvals, DataSummaryPreset, DataDriftPreset
 
 ROOT = Path(__file__).resolve().parents[2]
 EVAL_CSV = ROOT / "donnees" / "jeux_evaluation" / "eval_tickets.csv"
 REPORTS_DIR = ROOT / "reports"
+ANSWERS_CSV = REPORTS_DIR / "evaluation_answers.csv"
+REFERENCE_CSV = REPORTS_DIR / "evaluation_answers_reference.csv"
+# Scores métier suivis dans le rapport (statistiques) et surveillés pour la dérive
+SCORE_COLUMNS = ["Keywords_Rate", "KnownIssue_OK"]
 
 BACKEND_URL = os.getenv("BACKEND_API_URL", "http://localhost:8080")
 USERNAME = os.getenv("AGENT_USERNAME", "agent")
@@ -81,7 +85,6 @@ def known_issue_ok(answer: str, sources: list[str], expected: str) -> float:
     """1.0 si l'issue connue attendue KI-xxx est citée ; si aucune n'est attendue (null), 1.0 si aucune n'est inventée."""
     ## On remplace les tirets Unicode par le tiret ASCII pour éviter les faux négatifs.
     text = UNICODE_DASHES_REGEX.sub("-", answer + " " + " ".join(sources))
-
     cited = set(KNOWN_ISSUE_REGEX.findall(text))
     expected = str(expected).strip()
     if expected in ("", "null", "nan", "None"):
@@ -126,11 +129,10 @@ def collect_answers() -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def run_evaluation() -> None:
-    REPORTS_DIR.mkdir(exist_ok=True)
-    df = collect_answers()
-
-    dataset = Dataset.from_pandas(
+def build_dataset(df: pd.DataFrame) -> Dataset:
+    """Construit le Dataset Evidently à partir du DataFrame de réponses
+    """
+    return Dataset.from_pandas(
         df,
         data_definition=DataDefinition(
             text_columns=["question", "answer"],
@@ -145,15 +147,44 @@ def run_evaluation() -> None:
         ],
     )
 
+
+def load_reference_dataset(current_df: pd.DataFrame) -> Dataset | None:
+    """Charge le jeu de référence (`evaluation_answers_reference.csv`) s'il existe, sinon None.
+    """
+    if not REFERENCE_CSV.exists():
+        print(f"Pas ecnore de fichier de référence ({REFERENCE_CSV.name}).")
+        return None
+    reference_df = pd.read_csv(REFERENCE_CSV, keep_default_na=False)
+    if set(reference_df.columns) != set(current_df.columns):
+        print(f"ATTENTION : colonnes de {REFERENCE_CSV.name} différentes du jeu courant : données de référence ignorées.")
+        return None
+    print(f"Référence chargée : {REFERENCE_CSV.name} ({len(reference_df)} tickets).")
+    return build_dataset(reference_df)
+
+
+def run_evaluation() -> None:
+    REPORTS_DIR.mkdir(exist_ok=True)
+    df = collect_answers()
+
+    dataset = build_dataset(df)
+    reference_dataset = load_reference_dataset(df)  # None si pas encore de référence (utilisée à l'étape 3 : dérive)
+
     print("Exécution de l'analyse Evidently...")
-    #snapshot = Report([TextEvals()]).run(reference_data=None, current_data=dataset)
 
     # on utilise DataSummaryPreset pour rajouter Keywords_Rate et KnownIssue_OK dans le rapport Evidently
-    snapshot = Report([TextEvals(),DataSummaryPreset(columns=["Keywords_Rate", "KnownIssue_OK"])]).run(reference_data=None, current_data=dataset)
+    metrics = [TextEvals(), DataSummaryPreset(columns=SCORE_COLUMNS)]
+    # Dérive des deux scores par rapport à la référence (que si une référence existe)
+    if reference_dataset is not None:
+        metrics.append(DataDriftPreset(columns=SCORE_COLUMNS))
+    snapshot = Report(metrics).run(reference_data=reference_dataset, current_data=dataset)
 
     snapshot.save_html(str(REPORTS_DIR / "evaluation_report.html"))
     snapshot.save_json(str(REPORTS_DIR / "evaluation_report.json"))
-    df.to_csv(REPORTS_DIR / "evaluation_answers.csv", index=False)
+
+    # La référence n'est créée que si elle n'existe pas
+    if not REFERENCE_CSV.exists():
+        df.to_csv(REFERENCE_CSV, index=False)
+    df.to_csv(ANSWERS_CSV, index=False)
 
     print(
         f"Tickets : {len(df)} | erreurs : {(df['error'] != '').sum()} | "
