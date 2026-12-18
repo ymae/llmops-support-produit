@@ -2,7 +2,7 @@
 # Makefile - Support Produit Nexus Platform 
 # ============================================
 
-.PHONY: all help setup build start up stop down rebuild restart status ps logs logs-json test tests ingest clean
+.PHONY: all help setup build start up stop down rebuild restart status ps logs logs-json test tests ingest evaluate clean
 
 .DEFAULT_GOAL := help
 
@@ -93,6 +93,9 @@ tests: ## Exécute les tests unitaires et d'intégration dans le conteneur dédi
 ingest: ## Indexe les documents Markdown et les CSV (tickets, problèmes connus) dans Meilisearch (il faut que les services soient démarrés)
 	MEILI_URL=http://localhost:7700 LITELLM_PROXY_URL=http://localhost:4000/v1 \
 		uv run python -m src.backend.core.ingestion
+
+evaluate: ## Évalue l'assistant sur eval_tickets.csv et génère les rapports Evidently dans reports/ (il faut avant que les services soient démarrés et le corpus ingéré)
+	uv run python -m src.evaluation.run_evaluation
 
 clean: ## Nettoie les caches Python/pytest et les conteneurs Docker orphelins
 	@echo "--> Nettoyage des caches Python et pytest..."

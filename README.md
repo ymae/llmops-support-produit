@@ -412,3 +412,72 @@ make tests
 ```
 
 Cette commande démarre `backend-api`, construit et lance le conteneur `tests` (qui active également les tests d'intégration réels inter-conteneurs avec `RUN_CONTAINER_TESTS=true`), puis arrête proprement `backend-api` à la fin de l'exécution.
+
+
+## 9. Evaluation avec Evidently
+On lance l'évaluation sur le jeu de test `donnees/jeux_evaluation/eval_tickets.csv`
+
+```bash
+make evaluate
+```
+
+```
+[EVAL-001] OK
+    mots attendus :
+        attendu: nexus.connectors,DataConnector,3.1.1
+        trouvés : ['nexus.connectors', 'dataconnector', '3.1.1'] | manquants : []
+    sources attendus :
+        attendu : KI-007
+        cités : ['KI-007'] | trouvé
+[EVAL-002] OK
+    mots attendus :
+        attendu: webhook,payload,task_completed,documentation
+        trouvés : ['webhook', 'payload', 'task_completed'] | manquants : ['documentation']
+    sources attendus :
+        attendu : aucune
+        cités : []
+[EVAL-003] OK
+    mots attendus :
+        attendu: async,polling,/export/async
+        trouvés : ['async', 'polling', '/export/async'] | manquants : []
+    sources attendus :
+        attendu : KI-003
+        cités : [] | manquant
+[EVAL-004] OK
+    mots attendus :
+        attendu: Entity ID,nexus://prod,SAML
+        trouvés : ['entity id', 'nexus://prod', 'saml'] | manquants : []
+    sources attendus :
+        attendu : KI-005
+        cités : [] | manquant
+[EVAL-005] OK
+    mots attendus :
+        attendu: cache,localStorage,session
+        trouvés : ['cache', 'localstorage', 'session'] | manquants : []
+    sources attendus :
+        attendu : KI-009
+        cités : [] | manquant
+[EVAL-006] OK
+    mots attendus :
+        attendu: permissions,token,admin
+        trouvés : ['token', 'admin'] | manquants : ['permissions']
+    sources attendus :
+        attendu : aucune
+        cités : []
+[EVAL-007] OK
+    mots attendus :
+        attendu: autosave,Settings,Forms
+        trouvés : ['autosave', 'settings', 'forms'] | manquants : []
+    sources attendus :
+        attendu : KI-014
+        cités : [] | manquant
+[EVAL-008] OK
+    mots attendus :
+        attendu: 3.10,3.11,Python 3.12
+        trouvés : ['3.10', '3.11'] | manquants : ['python 3.12']
+    sources attendus :
+        attendu : KI-002
+        cités : [] | manquant
+Exécution de l'analyse Evidently...
+Tickets : 8 | erreurs : 0 | mots attendus : 89% | issue connue : 38%
+```
