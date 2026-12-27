@@ -53,6 +53,7 @@ def isolated_test_environment(
     monkeypatch.setenv("JWT_SECRET_KEY", TEST_JWT_SECRET)
     monkeypatch.setenv("LOG_FILE_PATH", str(log_file))
     monkeypatch.setenv("LANGFUSE_ENABLED", "false")
+    monkeypatch.setenv("RAG_ENABLED", "false")
     monkeypatch.setenv("LANGFUSE_HOST", "http://localhost:3000")
     monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-lf-local-nexus")
     monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-lf-local-nexus")

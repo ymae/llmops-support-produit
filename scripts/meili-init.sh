@@ -3,7 +3,7 @@ set -e
 
 DIM="${EMBED_DIM:-384}"
 API="http://meilisearch:7700"
-KEY="${MEILI_KEY}"
+KEY="${MEILI_KEY:-macle-meilisearch}"
 
 echo "Creating indexes and applying settings..."
 
