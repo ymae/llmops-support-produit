@@ -2,6 +2,8 @@
 
 Ce module utilise `pydantic-settings` pour charger et valider les variables
 d'environnement depuis le fichier `.env` ou l'environnement système Docker.
+Il couvre également les paramètres de la chaîne RAG (Meilisearch, Redis,
+embeddings et base de métadonnées PostgreSQL).
 Il garantit notamment que l'observabilité cognitive Langfuse pointe par défaut
 vers l'instance locale auto-hébergée (`http://localhost:3000`) et jamais vers
 le cloud public.
@@ -18,8 +20,10 @@ class Settings(BaseSettings):
     """Classe de configuration principale.
 
     Centralise les paramètres de connexion à LiteLLM Proxy, les secrets de
-    sécurité API (Bearer Token et JWT HS256), ainsi que la
-    configuration du système d'observabilité (Logger JSON + Langfuse).
+    sécurité API (Bearer Token et JWT HS256), la configuration du système
+    d'observabilité (Logger JSON + Langfuse), ainsi que les services de la
+    chaîne RAG (Meilisearch, Redis, embeddings et PostgreSQL).
+    Chaque champ est surchargeable par la variable d'environnement de même nom.
     """
 
     # Configuration du chargement depuis le fichier .env à la racine du projet
@@ -132,6 +136,93 @@ class Settings(BaseSettings):
         description="Hôte de l'instance Langfuse locale (surchargé par http://langfuse-server:3000 dans Docker).",
     )
 
+    # --- 6. Application ---
+    APP_NAME: str = Field(
+        default="Nexus Support RAG API",
+        description="Nom applicatif de l'API.",
+    )
+    APP_VERSION: str = Field(
+        default="2.0.0",
+        description="Version applicative de l'API.",
+    )
+
+    # --- 7. RAG : moteur de recherche Meilisearch et cache Redis ---
+    MEILI_URL: str = Field(
+        default="http://meilisearch:7700",
+        description="URL interne du serveur Meilisearch.",
+    )
+    MEILI_KEY: str = Field(
+        default="macle-meilisearch",
+        description="Clé maîtresse Meilisearch (surchargeable dans `.env`).",
+    )
+    MEILI_INDEX: str = Field(
+        default="documents",
+        description="Index des documents complets.",
+    )
+    CHUNKS_INDEX: str = Field(
+        default="chunks",
+        description="Index des fragments vectorisés.",
+    )
+    REDIS_URL: str = Field(
+        default="redis://redis:6379/0",
+        description="URL de connexion à Redis.",
+    )
+
+    # --- 8. RAG : embeddings (TEI) et évaluation RAGAS ---
+    EMBED_DIM: int = Field(
+        default=384,
+        description="Dimension des vecteurs, alignée sur le modèle d'embedding.",
+    )
+    EMBEDDING_MODEL_NAME: str = Field(
+        default="local-embeddings",
+        description="Alias du modèle d'embedding à déclarer dans LiteLLM Proxy.",
+    )
+    TEI_EMBEDDINGS_URL: str = Field(
+        default="http://tei-embeddings:80/v1",
+        description="Accès direct au serveur d'embeddings TEI.",
+    )
+
+    # --- 9. RAG : base de métadonnées PostgreSQL & paramètres workflow V2 ---
+    POSTGRES_URI: str = Field(
+        default="postgresql://ragops:pass_defaut_postgres@postgres:5432/metadata",
+        description="URI de la base de métadonnées.",
+    )
+    rag_enabled: bool = Field(
+        default=True,
+        description="Active le workflow RAG V2 (PostgreSQL + Meilisearch) ; false conserve le mode V1 Baseline.",
+    )
+    data_dir: str = Field(
+        default="donnees",
+        description="Répertoire racine contenant les données tabulaires CSV et les guides Markdown.",
+    )
+    rag_top_k: int = Field(
+        default=5,
+        gt=0,
+        description="Nombre final de chunks documentaires retenus après reranking cosinus.",
+    )
+    rag_candidates_limit: int = Field(
+        default=20,
+        gt=0,
+        description="Nombre maximal de candidats remontés par Meilisearch avant reranking.",
+    )
+    rag_max_chunks_per_doc: int = Field(
+        default=2,
+        gt=0,
+        description="Nombre maximal de fragments retenus par document source lors du reranking.",
+    )
+    rag_min_similarity_threshold: float = Field(
+        default=0.35,
+        ge=0.0,
+        le=1.0,
+        description="Seuil minimal de similarité cosinus en dessous duquel aucune source n'est jugée fiable.",
+    )
+    rag_semantic_ratio: float = Field(
+        default=0.8,
+        ge=0.0,
+        le=1.0,
+        description="Poids de la composante sémantique dans la recherche hybride Meilisearch.",
+    )
+
     def get_resolved_log_path(self) -> Path:
         """Résout le chemin du fichier de log JSON et garantit l'existence du dossier parent.
 
@@ -166,3 +257,5 @@ def get_settings() -> Settings:
     """
     # Instanciation unique mise en cache mémoire
     return Settings()
+
+settings = get_settings()
