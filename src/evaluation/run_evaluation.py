@@ -15,6 +15,7 @@ from pathlib import Path
 
 import httpx
 import pandas as pd
+from src.backend.core.config import get_settings
 from evidently import DataDefinition, Dataset, Report
 from evidently.descriptors import OOVWordsPercentage, RegExp, Sentiment, TextLength
 from evidently.presets import TextEvals, DataSummaryPreset, DataDriftPreset
@@ -191,6 +192,33 @@ def run_evaluation() -> None:
         f"mots attendus : {df['Keywords_Rate'].mean():.0%} | issue connue : {df['KnownIssue_OK'].mean():.0%}"
     )
     print(f"Rapports générés dans {REPORTS_DIR}")
+
+    # check accuracy pour blocage dans la CI/CD
+    check_accuracy(df)
+
+
+def check_accuracy(df: pd.DataFrame) -> None:
+    """Termine en erreur si le % des tickets réussis est sous `SEUIL_ACCURACY`.
+        Un ticket est réussi s'il n'a pas d'erreur d'appel, si `KnownIssue_OK` vaut 1 et si son `Keywords_Rate` atteint `SEUIL_MOTS_CLES`.
+    """
+    settings = get_settings()
+
+    reussi = (
+        (df["error"] == "")
+        & (df["KnownIssue_OK"] == 1.0)
+        & (df["Keywords_Rate"] >= settings.seuil_mots_cles)
+    )
+
+    accuracy = reussi.mean()
+
+    print(
+        f"accuracy : {accuracy:.0%} (seuil : {settings.seuil_accuracy:.0%}, "
+        f"mots-clés par ticket : {settings.seuil_mots_cles:.0%})"
+    )
+
+    if accuracy < settings.seuil_accuracy:
+        echecs = ", ".join(df.loc[~reussi, "eval_id"])  # pour lister les tickets échoués : ~reussi inverse les booléens
+        raise SystemExit(f"PROMOTION BLOQUÉE : Tickets en échec : {echecs}")
 
 
 if __name__ == "__main__":
