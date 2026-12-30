@@ -16,7 +16,7 @@ import pytest
 import pytest_asyncio
 
 from src.backend.api.main import app
-from src.backend.core.chains import get_support_chat_chain
+#from src.backend.core.chains import get_support_chat_chain
 from src.backend.core.config import get_settings
 from src.backend.core.llm import get_llm
 from src.backend.core.schemas import OperatorRole
@@ -61,7 +61,7 @@ def isolated_test_environment(
     # Réinitialisation des caches singletons et de la mémoire avant le test
     get_settings.cache_clear()
     get_llm.cache_clear()
-    get_support_chat_chain.cache_clear()
+    #get_support_chat_chain.cache_clear()
     session_memory.clear_history()
 
     yield log_file
@@ -69,7 +69,7 @@ def isolated_test_environment(
     # Réinitialisation des caches singletons et de la mémoire après le test
     get_settings.cache_clear()
     get_llm.cache_clear()
-    get_support_chat_chain.cache_clear()
+    #get_support_chat_chain.cache_clear()
     session_memory.clear_history()
 
 

@@ -18,7 +18,7 @@ from langchain_core.runnables import Runnable
 
 from src.backend.core.config import Settings, get_settings
 from src.backend.core.constants import CRITICAL_ESCALATION_KEYWORDS
-from src.backend.core.llm import get_llm
+from src.backend.core.llm import ainvoke_llm, get_llm
 from src.backend.core.schemas import (
     ChatRequest,
     ChatResponse,
@@ -41,21 +41,21 @@ from src.backend.prompts.support_prompts import (
 )
 
 
-@lru_cache(maxsize=1)
-def get_support_chat_chain() -> Runnable:
-    """Retourne la chaîne LCEL principale de conversation support mise en cache.
+#@lru_cache(maxsize=1)
+#def get_support_chat_chain() -> Runnable:
+#    """Retourne la chaîne LCEL principale de conversation support mise en cache.
 
-    Compose `support_chat_prompt | get_llm() | StrOutputParser()` et la nomme
-    explicitement `nexus_support_chain` pour l'observabilité Langfuse.
+#    Compose `support_chat_prompt | get_llm() | StrOutputParser()` et la nomme
+#    explicitement `nexus_support_chain` pour l'observabilité Langfuse.
 
-    Args:
-        Aucun argument requis.
+#    Args:
+#        Aucun argument requis.
 
-    Returns:
-        Un `Runnable` LangChain prenant les variables du ticket et renvoyant `str`.
-    """
-    chain = support_chat_prompt | get_llm() | StrOutputParser()
-    return chain.with_config(run_name="nexus_support_chain")
+#    Returns:
+#        Un `Runnable` LangChain prenant les variables du ticket et renvoyant `str`.
+#    """
+#    chain = support_chat_prompt | get_llm() | StrOutputParser()
+#    return chain.with_config(run_name="nexus_support_chain")
 
 
 def evaluate_escalation_needed(request: ChatRequest) -> bool:
@@ -87,7 +87,7 @@ async def invoke_litellm_chat(
 ) -> str:
     """Exécute l'appel asynchrone au modèle via le conteneur LiteLLM Proxy.
 
-    Cette fonction utilise l'instance mise en cache `get_llm()` et isole
+    Cette fonction passe par `ainvoke_llm()` et isole
     l'interaction réseau, ce qui facilite à la fois le découplage architectural
     et le mocking lors des tests unitaires `pytest`.
 
@@ -103,9 +103,8 @@ async def invoke_litellm_chat(
         Exception: Si l'appel réseau vers LiteLLM Proxy ou Groq échoue.
     """
     _ = settings
-    chat_model = get_llm()
     run_config: dict[str, Any] = {"callbacks": callbacks} if callbacks else {}
-    ai_message = await chat_model.ainvoke(messages, config=run_config)
+    ai_message = await ainvoke_llm(messages, config=run_config)
 
     if isinstance(ai_message.content, str):
         return ai_message.content
