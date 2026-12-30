@@ -223,6 +223,19 @@ class Settings(BaseSettings):
         description="Poids de la composante sémantique dans la recherche hybride Meilisearch.",
     )
 
+    seuil_accuracy: float = Field(
+        default=0.8,
+        ge=0.0,
+        le=1.0,
+        description="% minimale de tickets réussis pour autoriser la promotion.",
+    )
+    seuil_mots_cles: float = Field(
+        default=0.66,
+        ge=0.0,
+        le=1.0,
+        description="% minimale de mots-clés attendus pour qu'un ticket soit réussi.",
+    )
+
     def get_resolved_log_path(self) -> Path:
         """Résout le chemin du fichier de log JSON et garantit l'existence du dossier parent.
 
