@@ -542,6 +542,13 @@ def handle_user_message(prompt: str, operator: OperatorSession) -> None:
         prompt: Question saisie par l'opérateur.
         operator: Opérateur connecté.
     """
+
+    # gestion du message vide ou uniquement composé d'espaces
+    # si on ne fait pas ça, le backend retourne une erreur 422 pour tous les prompts suivants à cause de l'historique
+    prompt = prompt.strip()
+    if not prompt:
+        return
+
     client_id = st.session_state.client_id
     severity = st.session_state.severity
     history = [
@@ -559,9 +566,8 @@ def handle_user_message(prompt: str, operator: OperatorSession) -> None:
         "history": history,
     }
 
-    st.session_state.messages.append(
-        {"role": "user", "content": prompt, "in_history": True}
-    )
+    question = {"role": "user", "content": prompt, "in_history": False}
+    st.session_state.messages.append(question)
 
     try:
         with st.spinner("Interrogation de l'assistant..."):
@@ -591,7 +597,8 @@ def handle_user_message(prompt: str, operator: OperatorSession) -> None:
         )
         return
 
-    answer_text = str(response_data.get("answer", ""))
+    answer_text = str(response_data.get("answer", "")) # le backend peut renvoyer None si le prompt est vide ou uniquement des espaces, on utilisera answer_text dans history_content pour ne pas polluer l'historique avec des messages vides
+    question["in_history"] = bool(answer_text.strip())
     trace_id = str(response_data.get("trace_id", "N/A"))
     escalation_required = bool(response_data.get("escalation_required", False))
     escalation_reasons = (
@@ -612,7 +619,7 @@ def handle_user_message(prompt: str, operator: OperatorSession) -> None:
                 escalation_reasons=escalation_reasons,
             ),
             "history_content": answer_text,
-            "in_history": True,
+            "in_history": bool(answer_text.strip()),
             "actions": build_human_validation_actions(
                 trace_id=trace_id,
                 client_id=client_id,
